@@ -122,6 +122,316 @@ try {
 
 setInterval(handleQueueFileChange, 350);
 
+const HTML_PAGE = `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Oentoe Jukebox - Realtime Host</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f172a; color: #e2e8f0; margin: 0; padding: 16px; }
+    .card { max-width: 720px; margin: 0 auto; background: #1e293b; border-radius: 14px; padding: 18px; box-shadow: 0 10px 30px rgba(0,0,0,0.35); }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    h2 { margin: 20px 0 10px; font-size: 13px; letter-spacing: 0.06em; color: #94a3b8; }
+    .sub { color: #94a3b8; font-size: 13px; margin-bottom: 14px; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: #15803d; color: #dcfce7; font-size: 11px; font-weight: 700; margin-bottom: 12px; }
+    .pin-row { display: flex; gap: 8px; margin-bottom: 12px; }
+    input { flex: 1; padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; }
+    button { padding: 10px 14px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #334155; color: #e2e8f0; }
+    button.del { background: #dc2626; padding: 7px 11px; font-size: 12px; }
+    .now { background: #0f172a; border: 1px solid #334155; border-radius: 12px; padding: 14px; margin-bottom: 14px; }
+    .title { font-size: 16px; font-weight: 700; margin-bottom: 4px; }
+    .meta { font-size: 13px; color: #94a3b8; margin-bottom: 10px; }
+    audio { width: 100%; }
+    .controls { display: flex; flex-wrap: wrap; gap: 8px; }
+    ul { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+    li { background: #0f172a; border: 1px solid #334155; border-radius: 10px; padding: 10px 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+    .item-main { display: flex; flex-direction: column; }
+    .item-title { font-weight: 600; font-size: 14px; }
+    .item-sub { font-size: 12px; color: #94a3b8; }
+    #status-toast { min-height: 18px; font-size: 12px; color: #38bdf8; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Oentoe Jukebox - Realtime Host</h1>
+    <div class="sub">Jalan di backend • Request masuk dari WA (!req / !vote)</div>
+    <div id="live-indicator" class="badge">REALTIME AKTIF</div>
+
+    <div class="pin-row">
+      <input id="pin-input" type="password" placeholder="PIN Host (default: oentoe123)" />
+      <button class="secondary" onclick="savePin()">Simpan PIN</button>
+    </div>
+
+    <div id="status-toast"></div>
+
+    <div class="now">
+      <div id="np-title" class="title">Belum ada lagu diputar</div>
+      <div id="np-meta" class="meta">Menunggu antrean atau Auto-DJ...</div>
+      <audio id="player" controls autoplay></audio>
+    </div>
+
+    <div class="controls">
+      <button onclick="skipTrack()">Skip / Next</button>
+      <button class="secondary" onclick="toggleAuto()">Toggle Auto-DJ</button>
+      <button class="secondary" onclick="refreshState()">Sync Sekarang</button>
+    </div>
+
+    <h2>ANTREAN LAGU AKTIF (URUTAN VOTE)</h2>
+    <ul id="pending-list"></ul>
+  </div>
+
+  <script>
+    const audioEl = document.getElementById('player');
+    const toastEl = document.getElementById('status-toast');
+    const liveEl = document.getElementById('live-indicator');
+    const pinInput = document.getElementById('pin-input');
+    let currentSrc = '';
+    let busyAction = false;
+    let userTargetVolume = 1.0;
+    let fadeRafId = null;
+    let isFadingOut = false;
+
+    const savedPin = localStorage.getItem('oentoe_host_pin') || 'oentoe123';
+    if (pinInput) pinInput.value = savedPin;
+
+    function setToast(msg) {
+      if (toastEl) toastEl.textContent = msg || '';
+    }
+
+    function savePin() {
+      const val = (pinInput && pinInput.value ? pinInput.value : '').trim() || 'oentoe123';
+      localStorage.setItem('oentoe_host_pin', val);
+      setToast('PIN Host disimpan: ' + val);
+    }
+
+    function getPin() {
+      return ((pinInput && pinInput.value) || localStorage.getItem('oentoe_host_pin') || 'oentoe123').trim();
+    }
+
+    async function api(url, body = null) {
+      const headers = { 'Content-Type': 'application/json' };
+      const pin = getPin();
+      if (pin) headers['x-host-pin'] = pin;
+      const opts = body
+        ? { method: 'POST', headers, body: JSON.stringify({ ...body, pin }) }
+        : { headers };
+      const res = await fetch(url, opts);
+      return res.json();
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function cancelFade() {
+      if (fadeRafId) {
+        cancelAnimationFrame(fadeRafId);
+        fadeRafId = null;
+      }
+    }
+
+    function fadeAudioTo(targetVol, durationMs = 1500) {
+      return new Promise((resolve) => {
+        if (!audioEl) return resolve();
+        cancelFade();
+        const clampedTarget = Math.max(0, Math.min(1, targetVol));
+        const startVol = typeof audioEl.volume === 'number' ? audioEl.volume : 1;
+        if (Math.abs(startVol - clampedTarget) < 0.01 || durationMs <= 0) {
+          audioEl.volume = clampedTarget;
+          return resolve();
+        }
+        const startTime = performance.now();
+        function step(now) {
+          const progress = Math.min(1, (now - startTime) / durationMs);
+          const eased = progress < 0.5
+            ? 4 * progress * progress * progress
+            : 1 - Math.pow(-2 * progress + 2, 3) / 2;
+          audioEl.volume = Math.max(0, Math.min(1, startVol + (clampedTarget - startVol) * eased));
+          if (progress < 1) {
+            fadeRafId = requestAnimationFrame(step);
+          } else {
+            fadeRafId = null;
+            resolve();
+          }
+        }
+        fadeRafId = requestAnimationFrame(step);
+      });
+    }
+
+    if (audioEl && !audioEl.dataset.smoothBound) {
+      audioEl.dataset.smoothBound = '1';
+
+      audioEl.addEventListener('volumechange', () => {
+        if (!isFadingOut && audioEl.volume > 0.02) {
+          userTargetVolume = audioEl.volume;
+        }
+      });
+
+      audioEl.addEventListener('play', () => {
+        isFadingOut = false;
+        audioEl.volume = 0.02;
+        fadeAudioTo(userTargetVolume || 1.0, 1600);
+      });
+
+      audioEl.addEventListener('timeupdate', () => {
+        if (!audioEl.duration || !Number.isFinite(audioEl.duration)) return;
+        const remainingSec = audioEl.duration - audioEl.currentTime;
+        if (remainingSec > 0 && remainingSec <= 1.8 && !isFadingOut && !audioEl.paused) {
+          isFadingOut = true;
+          fadeAudioTo(0, 1600);
+        }
+      });
+
+      audioEl.addEventListener('ended', async () => {
+        if (isFadingOut) {
+          await fadeAudioTo(0, 300);
+        }
+        isFadingOut = false;
+        if (!busyAction) {
+          await skipTrack(true);
+        }
+      });
+    }
+
+    function render(sum) {
+      if (!sum || sum.error) return;
+      const np = sum.nowPlaying;
+      const npTitle = document.getElementById('np-title');
+      const npMeta = document.getElementById('np-meta');
+
+      if (np) {
+        if (npTitle) npTitle.textContent = (np.title || 'Judul tidak diketahui') + (np.isAutoDJ ? ' [Auto-DJ]' : '');
+        if (npMeta) {
+          npMeta.textContent =
+            (np.artist || 'YouTube') +
+            ' • req: ' + (np.requestedBy || '-') +
+            ' • Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
+        }
+        const playableUrl = np.streamUrl || np.url || '';
+        if (playableUrl && playableUrl !== currentSrc && audioEl) {
+          currentSrc = playableUrl;
+          audioEl.src = playableUrl;
+          audioEl.play().catch(() => {});
+        }
+      } else {
+        if (npTitle) npTitle.textContent = 'Belum ada lagu diputar';
+        if (npMeta) npMeta.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF') + ' • Menunggu antrean atau Auto-DJ...';
+        currentSrc = '';
+        if (audioEl) audioEl.removeAttribute('src');
+      }
+
+      const penUl = document.getElementById('pending-list');
+      const queueItems = Array.isArray(sum.pending) ? sum.pending : [];
+      if (penUl) {
+        penUl.innerHTML = queueItems.length
+          ? queueItems.map((p, idx) => (
+              '<li>' +
+                '<div class="item-main">' +
+                  '<span class="item-title">#' + (p.number || (idx + 1)) + ' ' + escapeHtml(p.query || p.title || '') + '</span>' +
+                  '<span class="item-sub">oleh ' + escapeHtml(p.requesterName || p.requestedBy || '-') + ' • ' + ((p.voters && p.voters.length) || p.votes || 0) + ' vote</span>' +
+                '</div>' +
+                '<div class="item-actions">' +
+                  '<button class="del" onclick="delPending(' + (p.number || (idx + 1)) + ')">Hapus</button>' +
+                '</div>' +
+              '</li>'
+            )).join('')
+          : '<li><span>Belum ada antrean aktif</span></li>';
+      }
+    }
+
+    async function refreshState() {
+      try {
+        const sum = await api('/api/status');
+        if (sum && !sum.error) {
+          render(sum);
+          setToast('Status tersinkron.');
+        } else {
+          setToast(sum && sum.error ? sum.error : 'Gagal memuat status.');
+        }
+      } catch (err) {
+        setToast('Gagal terhubung ke server: ' + err.message);
+      }
+    }
+
+    async function skipTrack(fromEnded = false) {
+      if (busyAction) return;
+      busyAction = true;
+      if (!fromEnded) setToast('Memutar lagu berikutnya...');
+      try {
+        if (audioEl && !audioEl.paused && audioEl.volume > 0.02) {
+          isFadingOut = true;
+          await fadeAudioTo(0, 1100);
+        }
+        const res = await api('/api/skip', {});
+        isFadingOut = false;
+        if (res && res.summary) render(res.summary);
+        setToast(res && res.ok ? 'Lagu berganti.' : ((res && res.error) || 'Tidak ada lagu berikutnya'));
+      } catch (err) {
+        isFadingOut = false;
+        setToast('Error skip: ' + err.message);
+      } finally {
+        busyAction = false;
+      }
+    }
+
+    async function toggleAuto() {
+      if (busyAction) return;
+      busyAction = true;
+      setToast('Mengubah mode Auto-DJ...');
+      try {
+        const res = await api('/api/auto-dj', {});
+        if (res && res.summary) render(res.summary);
+        setToast(res && res.ok ? ('Auto-DJ: ' + (res.autoDJ ? 'ON' : 'OFF')) : ((res && res.error) || 'Gagal toggle Auto-DJ'));
+      } catch (err) {
+        setToast('Error Auto-DJ: ' + err.message);
+      } finally {
+        busyAction = false;
+      }
+    }
+
+    async function delPending(num) {
+      if (busyAction) return;
+      busyAction = true;
+      setToast('Menghapus antrean #' + num + '...');
+      try {
+        const res = await api('/api/delete-pending', { number: num });
+        if (res && res.summary) render(res.summary);
+        setToast(res && res.ok ? ('Antrean #' + num + ' dihapus.') : ((res && res.error) || 'Gagal menghapus antrean'));
+      } catch (err) {
+        setToast('Error hapus antrean: ' + err.message);
+      } finally {
+        busyAction = false;
+      }
+    }
+
+    try {
+      const es = new EventSource('/events');
+      es.onopen = () => {
+        if (liveEl) liveEl.textContent = 'REALTIME AKTIF';
+      };
+      es.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          render(data);
+        } catch {}
+      };
+      es.onerror = () => {
+        if (liveEl) liveEl.textContent = 'RECONNECTING...';
+      };
+    } catch {}
+
+    refreshState();
+    setInterval(() => { if (!busyAction) refreshState(); }, 2000);
+  </script>
+</body>
+</html>`;
+
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
