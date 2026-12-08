@@ -341,7 +341,6 @@ module.exports = {
   voteRequest,
   deletePendingRequest,
   deleteApprovedItem,
-  rejectRequest,
   approveRequest,
   skipCurrentTrack,
   toggleAutoDJ,
