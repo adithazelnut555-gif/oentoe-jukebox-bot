@@ -350,8 +350,6 @@ const HTML_PAGE = `<!DOCTYPE html>
                 '<span class="item-sub">oleh ' + escapeHtml(p.requesterName) + ' • ' + p.voters.length + ' vote</span>' +
               '</div>' +
               '<div class="item-actions">' +
-                '<button class="acc" onclick="accReq(' + p.number + ')">ACC</button>' +
-                '<button class="rej" onclick="rejReq(' + p.number + ')">Reject</button>' +
                 '<button class="del" onclick="delPending(' + p.number + ')">Hapus</button>' +
               '</div>' +
             '</li>'
@@ -362,36 +360,16 @@ const HTML_PAGE = `<!DOCTYPE html>
       if (appEl && appEl.parentElement) appEl.parentElement.style.display = 'none';
       const rejEl = document.getElementById('rejected-list');
       if (rejEl && rejEl.parentElement) rejEl.parentElement.style.display = 'none';
+    }
 
     async function refreshState() {
       const sum = await api('/api/status');
       if (sum && !sum.error) render(sum);
     }
 
-    async function accReq(num) {
-      if (busyAction) return;
-      busyAction = true;
-      setToast('Memproses ACC request #' + num + '...');
-      try {
-        const res = await api('/api/acc', { number: num, approvedBy: 'Web Host' });
-        if (res.summary) render(res.summary);
-        setToast(res.ok ? 'Di-ACC: ' + (res.approved?.title || '#' + num) : (res.error || 'Gagal ACC'));
-      } finally {
-        busyAction = false;
-      }
-    }
+        }
 
-    async function rejReq(num) {
-      if (busyAction) return;
-      busyAction = true;
-      try {
-        const res = await api('/api/reject', { number: num, rejectedBy: 'Web Host' });
-        if (res.summary) render(res.summary);
-        setToast(res.ok ? 'Request #' + num + ' ditolak.' : (res.error || 'Gagal reject'));
-      } finally {
-        busyAction = false;
-      }
-    }
+        }
 
     async function delPending(num) {
       if (busyAction) return;
