@@ -276,21 +276,21 @@ const HTML_PAGE = `<!doctype html>
       audioEl.addEventListener('play', () => {
         isFadingOut = false;
         audioEl.volume = 0.02;
-        fadeAudioTo(userTargetVolume || 1.0, 1600);
+        fadeAudioTo(userTargetVolume || 1.0, 550);
       });
 
       audioEl.addEventListener('timeupdate', () => {
         if (!audioEl.duration || !Number.isFinite(audioEl.duration)) return;
         const remainingSec = audioEl.duration - audioEl.currentTime;
-        if (remainingSec > 0 && remainingSec <= 1.8 && !isFadingOut && !audioEl.paused) {
+        if (remainingSec > 0 && remainingSec <= 0.7 && !isFadingOut && !audioEl.paused) {
           isFadingOut = true;
-          fadeAudioTo(0, 1600);
+          fadeAudioTo(0, 550);
         }
       });
 
       audioEl.addEventListener('ended', async () => {
         if (isFadingOut) {
-          await fadeAudioTo(0, 300);
+          await fadeAudioTo(0, 150);
         }
         isFadingOut = false;
         if (!busyAction) {
@@ -317,6 +317,7 @@ const HTML_PAGE = `<!doctype html>
         if (playableUrl && playableUrl !== currentSrc && audioEl) {
           currentSrc = playableUrl;
           audioEl.src = playableUrl;
+          audioEl.load();
           audioEl.play().catch(() => {});
         }
       } else {
@@ -366,7 +367,7 @@ const HTML_PAGE = `<!doctype html>
       try {
         if (audioEl && !audioEl.paused && audioEl.volume > 0.02) {
           isFadingOut = true;
-          await fadeAudioTo(0, 1100);
+          await fadeAudioTo(0, 450);
         }
         const res = await api('/api/skip', {});
         isFadingOut = false;

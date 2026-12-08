@@ -365,6 +365,77 @@ async function buildAutoDJTrack(state, chatJid = null) {
     isAutoDJ: true,
   });
 }
+let preloadedNext = null;
+let preloadingPromise = null;
+
+function getNextQueueSignature(state) {
+  if (state.approvedQueue && state.approvedQueue.length > 0) {
+    const first = state.approvedQueue[0];
+    return 'app:' + (first.id || first.url || first.title || '');
+  }
+  if (state.pending && state.pending.length > 0) {
+    const first = state.pending[0];
+    return 'pen:' + (first.requestId || first.number || '') + ':' + (first.query || '');
+  }
+  if (state.autoDJ) {
+    return 'autodj:' + (state.nowPlaying?.id || state.nowPlaying?.title || 'start');
+  }
+  return 'none';
+}
+
+async function prefetchNextTrack(state, targetChat = null) {
+  const sig = getNextQueueSignature(state);
+  if (sig === 'none') {
+    preloadedNext = null;
+    return null;
+  }
+  if (preloadedNext && preloadedNext.sig === sig && preloadedNext.track) {
+    return preloadedNext.track;
+  }
+  if (preloadingPromise) {
+    return preloadingPromise;
+  }
+
+  preloadingPromise = (async () => {
+    try {
+      let track = null;
+      if (state.approvedQueue && state.approvedQueue.length > 0) {
+        const next = state.approvedQueue[0];
+        track = { ...next, startedAt: new Date().toISOString() };
+      } else if (state.pending && state.pending.length > 0) {
+        const reqItem = state.pending[0];
+        const matches = await searchTracks(reqItem.query, 1);
+        const picked = matches[0] || {
+          id: reqItem.requestId,
+          title: reqItem.query,
+          artist: 'Unknown',
+          durationSec: 180,
+          url: reqItem.query,
+        };
+        track = await prepareTrackForPlay(picked, {
+          requestedBy: reqItem.requesterName,
+          requestedByJid: targetChat || reqItem.chatJid || null,
+          votes: reqItem.voters ? reqItem.voters.length : 0,
+          approvedBy: 'Queue',
+          isAutoDJ: false,
+        });
+      } else if (state.autoDJ) {
+        track = await buildAutoDJTrack(state, targetChat);
+      }
+      if (track) {
+        preloadedNext = { sig, track };
+      }
+      return track;
+    } catch {
+      return null;
+    } finally {
+      preloadingPromise = null;
+    }
+  })();
+
+  return preloadingPromise;
+}
+
 async function skipCurrentTrack(chatJid = null) {
   const state = loadState();
   const targetChat = chatJid || state.nowPlaying?.requestedByJid || null;
@@ -383,29 +454,53 @@ async function skipCurrentTrack(chatJid = null) {
   } else if (state.pending.length > 0) {
     const reqItem = state.pending.shift();
     renumberQueue(state);
-    const matches = await searchTracks(reqItem.query, 1);
-    const picked = matches[0] || {
-      id: reqItem.requestId,
-      title: reqItem.query,
-      artist: 'Unknown',
-      durationSec: 180,
-      url: reqItem.query,
-    };
-    state.nowPlaying = await prepareTrackForPlay(picked, {
-      requestedBy: reqItem.requesterName,
-      requestedByJid: targetChat || reqItem.chatJid || null,
-      votes: reqItem.voters.length,
-      approvedBy: 'Queue',
-      isAutoDJ: false,
-    });
+    const expectedSig = 'pen:' + (reqItem.requestId || reqItem.number || '') + ':' + (reqItem.query || '');
+    if (preloadedNext && preloadedNext.sig === expectedSig && preloadedNext.track) {
+      state.nowPlaying = {
+        ...preloadedNext.track,
+        requestedBy: reqItem.requesterName,
+        requestedByJid: targetChat || reqItem.chatJid || preloadedNext.track.requestedByJid || null,
+        votes: reqItem.voters ? reqItem.voters.length : 0,
+        startedAt: new Date().toISOString(),
+      };
+      preloadedNext = null;
+    } else {
+      const matches = await searchTracks(reqItem.query, 1);
+      const picked = matches[0] || {
+        id: reqItem.requestId,
+        title: reqItem.query,
+        artist: 'Unknown',
+        durationSec: 180,
+        url: reqItem.query,
+      };
+      state.nowPlaying = await prepareTrackForPlay(picked, {
+        requestedBy: reqItem.requesterName,
+        requestedByJid: targetChat || reqItem.chatJid || null,
+        votes: reqItem.voters ? reqItem.voters.length : 0,
+        approvedBy: 'Queue',
+        isAutoDJ: false,
+      });
+    }
     recordPlayedTrack(state, state.nowPlaying);
-    } else if (state.autoDJ) {
-    state.nowPlaying = await buildAutoDJTrack(state, targetChat);
+  } else if (state.autoDJ) {
+    const expectedSig = 'autodj:' + (state.nowPlaying?.id || state.nowPlaying?.title || 'start');
+    if (preloadedNext && preloadedNext.sig === expectedSig && preloadedNext.track) {
+      state.nowPlaying = {
+        ...preloadedNext.track,
+        startedAt: new Date().toISOString(),
+      };
+      preloadedNext = null;
+    } else {
+      state.nowPlaying = await buildAutoDJTrack(state, targetChat);
+    }
   } else {
     state.nowPlaying = null;
   }
 
   saveState(state);
+  setImmediate(() => {
+    prefetchNextTrack(loadState(), targetChat).catch(() => {});
+  });
   return state.nowPlaying;
 }
 
