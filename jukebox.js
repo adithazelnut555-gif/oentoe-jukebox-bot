@@ -116,6 +116,12 @@ async function resolveAudioStreamUrl(trackUrl) {
   ]);
 }
 
+function renumberQueue(state) {
+  state.pending.forEach((item, index) => {
+    item.number = index + 1;
+  });
+}
+
 function addPendingRequest(queryOrUrl, requesterName = 'Tamu', requesterId = 'guest', chatJid = null) {
   const state = loadState();
   const item = {
@@ -129,26 +135,30 @@ function addPendingRequest(queryOrUrl, requesterName = 'Tamu', requesterId = 'gu
     createdAt: new Date().toISOString(),
   };
   state.pending.push(item);
+  renumberQueue(state);
   saveState(state);
   return item;
 }
 
-function renumberPending(state) {
-  state.pending.forEach((item, index) => {
-    item.number = index + 1;
-  });
-}
-
 function voteRequest(number, voterId = 'guest') {
   const state = loadState();
-  const target = state.pending.find((item) => item.number === Number(number));
-  if (!target) return null;
+  const idx = state.pending.findIndex((item) => item.number === Number(number));
+  if (idx === -1) return null;
 
+  const target = state.pending[idx];
   if (!target.voters.includes(voterId)) {
     target.voters.push(voterId);
   }
-  state.pending.sort((a, b) => b.voters.length - a.voters.length || a.createdAt.localeCompare(b.createdAt));
-  renumberPending(state);
+
+  const voteCount = target.voters.length;
+  if (voteCount >= 2 && idx > 0) {
+    const stepsUp = voteCount - 1;
+    const nextIdx = Math.max(0, idx - stepsUp);
+    state.pending.splice(idx, 1);
+    state.pending.splice(nextIdx, 0, target);
+  }
+
+  renumberQueue(state);
   saveState(state);
   return target;
 }
@@ -159,7 +169,7 @@ function deletePendingRequest(number) {
   if (idx === -1) return null;
 
   const [removed] = state.pending.splice(idx, 1);
-  renumberPending(state);
+  renumberQueue(state);
   saveState(state);
   return removed;
 }
@@ -170,23 +180,6 @@ function deleteApprovedItem(indexOneBased) {
   if (idx < 0 || idx >= state.approvedQueue.length) return null;
 
   const [removed] = state.approvedQueue.splice(idx, 1);
-  saveState(state);
-  return removed;
-}
-
-function rejectRequest(number, rejectedBy = 'Host') {
-  const state = loadState();
-  const idx = state.pending.findIndex((item) => item.number === Number(number));
-  if (idx === -1) return null;
-
-  const [removed] = state.pending.splice(idx, 1);
-  renumberPending(state);
-  state.rejected.unshift({
-    ...removed,
-    rejectedBy,
-    rejectedAt: new Date().toISOString(),
-  });
-  state.rejected = state.rejected.slice(0, 25);
   saveState(state);
   return removed;
 }
@@ -281,6 +274,24 @@ async function skipCurrentTrack(chatJid = null) {
       ...next,
       startedAt: new Date().toISOString(),
     };
+  } else if (state.pending.length > 0) {
+    const reqItem = state.pending.shift();
+    renumberQueue(state);
+    const matches = await searchTracks(reqItem.query, 1);
+    const picked = matches[0] || {
+      id: reqItem.requestId,
+      title: reqItem.query,
+      artist: 'Unknown',
+      durationSec: 180,
+      url: reqItem.query,
+    };
+    state.nowPlaying = await prepareTrackForPlay(picked, {
+      requestedBy: reqItem.requesterName,
+      requestedByJid: targetChat || reqItem.chatJid || null,
+      votes: reqItem.voters.length,
+      approvedBy: 'Queue',
+      isAutoDJ: false,
+    });
   } else if (state.autoDJ) {
     state.nowPlaying = await buildAutoDJTrack(state, targetChat);
   } else {

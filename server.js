@@ -6,8 +6,6 @@ const {
   voteRequest,
   deletePendingRequest,
   deleteApprovedItem,
-  rejectRequest,
-  approveRequest,
   skipCurrentTrack,
   toggleAutoDJ,
   getSummary,
@@ -478,19 +476,6 @@ const server = http.createServer(async (req, res) => {
       const updated = voteRequest(Number(body.number), body.voterId || 'web');
       broadcastRealtime();
       return sendJson(res, 200, { ok: Boolean(updated), updated, summary: getSummary() });
-    }
-
-    if (urlPath === '/api/acc') {
-      const approved = await approveRequest(Number(body.number || 1), body.approvedBy || 'Web Host');
-      scheduleServerAutoAdvance();
-      broadcastRealtime();
-      return sendJson(res, 200, { ok: Boolean(approved), approved, summary: getSummary() });
-    }
-
-    if (urlPath === '/api/reject') {
-      const removed = rejectRequest(Number(body.number), body.rejectedBy || 'Web Host');
-      broadcastRealtime();
-      return sendJson(res, 200, { ok: Boolean(removed), removed, summary: getSummary() });
     }
 
     if (urlPath === '/api/delete-pending') {

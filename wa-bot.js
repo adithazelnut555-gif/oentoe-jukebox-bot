@@ -10,7 +10,6 @@ const qrcode = require('qrcode-terminal');
 const {
   addPendingRequest,
   voteRequest,
-  approveRequest,
   skipCurrentTrack,
   toggleAutoDJ,
   addFallbackQuery,
@@ -155,25 +154,33 @@ async function startBot() {
             continue;
           }
           const updated = voteRequest(num, senderJid);
+          if (!updated) {
+            await sock.sendMessage(remoteJid, { text: `Nomor antrean #${num} tidak ditemukan.` }, { quoted: msg });
+            continue;
+          }
+          const votes = updated.voters.length;
+          const info = votes <= 1 ? ' (vote 1: posisi tetap)' : ` (naik sesuai ${votes} vote)`;
           await sock.sendMessage(remoteJid, {
-            text: updated
-              ? `Vote tercatat untuk *${updated.query}* (posisi #${updated.number}, total ${updated.voters.length} vote).`
-              : `Request #${num} tidak ditemukan.`,
+            text: `Vote tercatat untuk *${updated.query}* — posisi sekarang *#${updated.number}* (${votes} vote)${info}.`,
           }, { quoted: msg });
         } else if (cmd === 'list' || cmd === 'q' || cmd === 'queue') {
           await sock.sendMessage(remoteJid, { text: formatStatusText() }, { quoted: msg });
-        } else if (cmd === 'acc' || cmd === 'approve') {
+        } else if (cmd === 'del' || cmd === 'hapus' || cmd === 'rm') {
           const allowed = await isGroupAdminOrSelf(sock, remoteJid, senderJid, Boolean(msg.key.fromMe));
           if (!allowed) {
-            await sock.sendMessage(remoteJid, { text: 'Perintah `!acc` khusus Host / Admin grup.' }, { quoted: msg });
+            await sock.sendMessage(remoteJid, { text: 'Perintah `!del` khusus Host / Admin grup.' }, { quoted: msg });
             continue;
           }
-          const num = Number(argText || '1');
-          const approved = await approveRequest(num, pushName, remoteJid);
+          const num = Number(argText);
+          if (!num) {
+            await sock.sendMessage(remoteJid, { text: 'Format: `!del <nomor>`' }, { quoted: msg });
+            continue;
+          }
+          const removed = deletePendingRequest(num);
           await sock.sendMessage(remoteJid, {
-            text: approved
-              ? `Approved & masuk player: *${approved.title}* (${approved.artist}) — req *${approved.requestedBy}*.`
-              : `Request #${num} tidak ditemukan.`,
+            text: removed
+              ? `Dihapus dari antrean: *${removed.query}* (bekas #${num}).`
+              : `Nomor antrean #${num} tidak ditemukan.`,
           }, { quoted: msg });
         } else if (cmd === 'skip' || cmd === 'next') {
           const allowed = await isGroupAdminOrSelf(sock, remoteJid, senderJid, Boolean(msg.key.fromMe));
