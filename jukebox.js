@@ -19,6 +19,7 @@ function loadState() {
         approvedQueue: [],
         nowPlaying: null,
         history: [],
+        playedTrackKeys: [],
         rejected: [],
         autoDJ: true,
         fallbackQueries: [...DEFAULT_FALLBACK_QUERIES],
@@ -31,6 +32,7 @@ function loadState() {
       approvedQueue: Array.isArray(raw.approvedQueue) ? raw.approvedQueue : [],
       nowPlaying: raw.nowPlaying || null,
       history: Array.isArray(raw.history) ? raw.history : [],
+      playedTrackKeys: Array.isArray(raw.playedTrackKeys) ? raw.playedTrackKeys : [],
       rejected: Array.isArray(raw.rejected) ? raw.rejected : [],
       autoDJ: typeof raw.autoDJ === 'boolean' ? raw.autoDJ : true,
       fallbackQueries:
@@ -45,6 +47,7 @@ function loadState() {
       approvedQueue: [],
       nowPlaying: null,
       history: [],
+        playedTrackKeys: [],
       rejected: [],
       autoDJ: true,
       fallbackQueries: [...DEFAULT_FALLBACK_QUERIES],
@@ -201,21 +204,134 @@ async function prepareTrackForPlay(rawTrack, meta = {}) {
   };
 }
 
-async function buildAutoDJTrack(state, chatJid = null) {
-  const queries = state.fallbackQueries;
-  const query = queries[state.fallbackIndex % queries.length];
-  state.fallbackIndex = (state.fallbackIndex + 1) % queries.length;
+const VIRAL_DISCOVERY_QUERIES = [
+  'lagu viral terbaru indonesia playlist',
+  'top hits pop dance mood booster mix',
+  'indie chill electronic vibes mix',
+  'kpop dance hits energetic mix',
+  'rock alternative anthem mix',
+];
 
-  const matches = await searchTracks(query, 1);
-  const picked = matches[0] || {
+function getTrackSignature(track) {
+  if (!track) return '';
+  const idPart = String(track.id || '').trim().toLowerCase();
+  const urlPart = String(track.url || '').trim().toLowerCase();
+  const titlePart = String(track.title || '').trim().toLowerCase();
+  const artistPart = String(track.artist || '').trim().toLowerCase();
+  return idPart || urlPart || `${titlePart}::${artistPart}`;
+}
+
+function recordPlayedTrack(state, track) {
+  const sig = getTrackSignature(track);
+  if (!sig) return;
+  if (!Array.isArray(state.playedTrackKeys)) {
+    state.playedTrackKeys = [];
+  }
+  if (!state.playedTrackKeys.includes(sig)) {
+    state.playedTrackKeys.push(sig);
+    if (state.playedTrackKeys.length > 200) {
+      state.playedTrackKeys = state.playedTrackKeys.slice(-200);
+    }
+  }
+}
+
+function pickUnplayedCandidate(candidates, playedSet, currentSig) {
+  for (const cand of candidates) {
+    const sig = getTrackSignature(cand);
+    if (!sig || sig === currentSig) continue;
+    if (!playedSet.has(sig)) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+async function buildAutoDJTrack(state, chatJid = null) {
+  const lastTrack = state.nowPlaying || state.history[0] || null;
+  const currentSig = getTrackSignature(state.nowPlaying);
+
+  if (!Array.isArray(state.playedTrackKeys)) {
+    state.playedTrackKeys = [];
+  }
+  if (lastTrack) {
+    recordPlayedTrack(state, lastTrack);
+  }
+
+  let playedSet = new Set(state.playedTrackKeys);
+  const candidateQueries = [];
+
+  // 1. Cari lagu yang masih nyambung dengan lagu terakhir (artis / judul / vibe)
+  if (lastTrack && !lastTrack.isAutoDJ) {
+    const artist = String(lastTrack.artist || '').trim();
+    const title = String(lastTrack.title || '').trim();
+    if (artist && artist.toLowerCase() !== 'unknown') {
+      candidateQueries.push(`${artist} mix related songs`);
+      candidateQueries.push(`${artist} similar songs`);
+    }
+    if (title) {
+      candidateQueries.push(`${title} mix`);
+    }
+  } else if (lastTrack && lastTrack.title) {
+    candidateQueries.push(`${lastTrack.title} similar songs`);
+  }
+
+  // 2. Tambahkan query viral & daftar cadangan milikmu
+  const customFallbacks = Array.isArray(state.fallbackQueries) && state.fallbackQueries.length
+    ? state.fallbackQueries
+    : DEFAULT_FALLBACK_QUERIES;
+
+  const baseIdx = Number(state.fallbackIndex || 0);
+  const viralPick = VIRAL_DISCOVERY_QUERIES[baseIdx % VIRAL_DISCOVERY_QUERIES.length];
+  const customPick = customFallbacks[baseIdx % customFallbacks.length];
+  state.fallbackIndex = (baseIdx + 1) % 100000;
+
+  candidateQueries.push(viralPick);
+  candidateQueries.push(customPick);
+  for (const vq of VIRAL_DISCOVERY_QUERIES) {
+    if (!candidateQueries.includes(vq)) candidateQueries.push(vq);
+  }
+  for (const cq of customFallbacks) {
+    if (!candidateQueries.includes(cq)) candidateQueries.push(cq);
+  }
+
+  let allGathered = [];
+
+  for (const q of candidateQueries) {
+    try {
+      const matches = await searchTracks(q, 8);
+      if (Array.isArray(matches) && matches.length) {
+        allGathered = allGathered.concat(matches);
+        const fresh = pickUnplayedCandidate(matches, playedSet, currentSig);
+        if (fresh) {
+          recordPlayedTrack(state, fresh);
+          return prepareTrackForPlay(fresh, {
+            requestedBy: 'Auto-DJ',
+            requestedByJid: chatJid,
+            votes: 0,
+            approvedBy: 'Auto-DJ',
+            isAutoDJ: true,
+          });
+        }
+      }
+    } catch {
+      // Lanjut ke query berikutnya agar tidak pernah macet/mati
+    }
+  }
+
+  // 3. Jika semua kandidat sudah pernah diputar, reset riwayat seen (kecuali lagu aktif) agar tetap lanjut
+  state.playedTrackKeys = currentSig ? [currentSig] : [];
+  playedSet = new Set(state.playedTrackKeys);
+
+  const recycled = pickUnplayedCandidate(allGathered, playedSet, currentSig) || allGathered[0] || {
     id: `autodj-${Date.now()}`,
-    title: query,
-    artist: 'Auto-DJ',
+    title: viralPick,
+    artist: 'Auto-DJ Viral',
     durationSec: 180,
-    url: query,
+    url: viralPick,
   };
 
-  return prepareTrackForPlay(picked, {
+  recordPlayedTrack(state, recycled);
+  return prepareTrackForPlay(recycled, {
     requestedBy: 'Auto-DJ',
     requestedByJid: chatJid,
     votes: 0,
@@ -223,42 +339,6 @@ async function buildAutoDJTrack(state, chatJid = null) {
     isAutoDJ: true,
   });
 }
-
-async function approveRequest(number, approvedBy = 'Host', chatJid = null) {
-  const state = loadState();
-  const idx = state.pending.findIndex((item) => item.number === Number(number));
-  if (idx === -1) return null;
-
-  const [reqItem] = state.pending.splice(idx, 1);
-  renumberPending(state);
-
-  const matches = await searchTracks(reqItem.query, 1);
-  const picked = matches[0] || {
-    id: reqItem.requestId,
-    title: reqItem.query,
-    artist: 'Unknown',
-    durationSec: 180,
-    url: reqItem.query,
-  };
-
-  const queuedTrack = await prepareTrackForPlay(picked, {
-    requestedBy: reqItem.requesterName,
-    requestedByJid: chatJid || reqItem.chatJid || null,
-    votes: reqItem.voters.length,
-    approvedBy,
-    isAutoDJ: false,
-  });
-
-  if (!state.nowPlaying || state.nowPlaying.isAutoDJ) {
-    state.nowPlaying = queuedTrack;
-  } else {
-    state.approvedQueue.push(queuedTrack);
-  }
-
-  saveState(state);
-  return queuedTrack;
-}
-
 async function skipCurrentTrack(chatJid = null) {
   const state = loadState();
   const targetChat = chatJid || state.nowPlaying?.requestedByJid || null;
@@ -292,7 +372,8 @@ async function skipCurrentTrack(chatJid = null) {
       approvedBy: 'Queue',
       isAutoDJ: false,
     });
-  } else if (state.autoDJ) {
+    recordPlayedTrack(state, state.nowPlaying);
+    } else if (state.autoDJ) {
     state.nowPlaying = await buildAutoDJTrack(state, targetChat);
   } else {
     state.nowPlaying = null;
