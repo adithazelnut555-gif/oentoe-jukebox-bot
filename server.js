@@ -440,6 +440,33 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function readBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk.toString('utf8');
+      if (raw.length > 1024 * 1024) req.destroy();
+    });
+    req.on('end', () => {
+      if (!raw) return resolve({});
+      try {
+        resolve(JSON.parse(raw));
+      } catch {
+        resolve({});
+      }
+    });
+    req.on('error', () => resolve({}));
+  });
+}
+
+function isAuthorized(req, body = {}) {
+  const expectedPin = String(process.env.HOST_PIN || 'oentoe123').trim();
+  if (!expectedPin) return true;
+  const headerPin = String(req.headers['x-host-pin'] || '').trim();
+  const bodyPin = String((body && body.pin) || '').trim();
+  return headerPin === expectedPin || bodyPin === expectedPin;
+}
+
 const server = http.createServer(async (req, res) => {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
