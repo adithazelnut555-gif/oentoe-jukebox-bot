@@ -1,0 +1,515 @@
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const {
+  addPendingRequest,
+  voteRequest,
+  deletePendingRequest,
+  deleteApprovedItem,
+  rejectRequest,
+  approveRequest,
+  skipCurrentTrack,
+  toggleAutoDJ,
+  getSummary,
+} = require('./jukebox');
+
+const PORT = Number(process.env.PORT || 3000);
+const HOST_PIN = String(process.env.HOST_PIN || 'oentoe123');
+const DATA_FILE = path.join(__dirname, 'queue.json');
+
+const sseClients = new Set();
+let autoTimer = null;
+let lastKnownTrackKey = '';
+let isAutoAdvancing = false;
+
+function broadcastRealtime() {
+  const payload = `data: ${JSON.stringify(getSummary())}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+function scheduleServerAutoAdvance() {
+  if (autoTimer) {
+    clearTimeout(autoTimer);
+    autoTimer = null;
+  }
+
+  const sum = getSummary();
+  const np = sum.nowPlaying;
+
+  if (!np) {
+    lastKnownTrackKey = '';
+    if (sum.autoDJ) {
+      autoTimer = setTimeout(async () => {
+        if (isAutoAdvancing) return;
+        isAutoAdvancing = true;
+        try {
+          await skipCurrentTrack();
+          broadcastRealtime();
+          scheduleServerAutoAdvance();
+        } finally {
+          isAutoAdvancing = false;
+        }
+      }, 2500);
+    }
+    return;
+  }
+
+  const trackKey = `${np.id || np.title}-${np.startedAt || np.approvedAt || ''}`;
+  lastKnownTrackKey = trackKey;
+
+  const durationSec = typeof np.durationSec === 'number' && np.durationSec > 5 ? np.durationSec : 180;
+  const startedMs = Date.parse(np.startedAt || np.approvedAt || new Date().toISOString());
+  const elapsedSec = Number.isFinite(startedMs) ? Math.max(0, (Date.now() - startedMs) / 1000) : 0;
+  const remainingMs = Math.max(1500, (durationSec - elapsedSec + 2) * 1000);
+
+  autoTimer = setTimeout(async () => {
+    if (isAutoAdvancing) return;
+    isAutoAdvancing = true;
+    try {
+      await skipCurrentTrack();
+      broadcastRealtime();
+      scheduleServerAutoAdvance();
+    } finally {
+      isAutoAdvancing = false;
+    }
+  }, remainingMs);
+}
+
+let lastMtimeMs = 0;
+setInterval(() => {
+  try {
+    if (!fs.existsSync(DATA_FILE)) return;
+    const stat = fs.statSync(DATA_FILE);
+    if (stat.mtimeMs !== lastMtimeMs) {
+      lastMtimeMs = stat.mtimeMs;
+      const sum = getSummary();
+      const key = sum.nowPlaying
+        ? `${sum.nowPlaying.id || sum.nowPlaying.title}-${sum.nowPlaying.startedAt || sum.nowPlaying.approvedAt || ''}`
+        : '';
+      if (key !== lastKnownTrackKey) {
+        scheduleServerAutoAdvance();
+      }
+      broadcastRealtime();
+    }
+  } catch {}
+}, 1200);
+
+function sendJson(res, status, data) {
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, x-host-pin',
+  });
+  res.end(JSON.stringify(data));
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk.toString();
+    });
+    req.on('end', () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        resolve({});
+      }
+    });
+  });
+}
+
+function isAuthorized(req, body) {
+  const headerPin = String(req.headers['x-host-pin'] || '');
+  const bodyPin = String(body?.pin || '');
+  return headerPin === HOST_PIN || bodyPin === HOST_PIN;
+}
+
+const HTML_PAGE = `<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Oentoe Jukebox — Realtime Host Panel</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #111318; color: #f3f4f6; margin: 0; padding: 16px; }
+    .box { max-width: 760px; margin: 0 auto; background: #1a1e26; border: 1px solid #2b3240; border-radius: 14px; padding: 18px; }
+    .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    h1 { margin: 0 0 4px; font-size: 20px; }
+    .sub { color: #9ca3af; font-size: 13px; margin-bottom: 14px; }
+    .live-pill { background: #052e16; color: #4ade80; border: 1px solid #166534; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .pin-row { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+    input { background: #141820; color: #f3f4f6; border: 1px solid #2b3240; border-radius: 8px; padding: 8px 10px; font-size: 13px; }
+    .now { background: #232936; border-radius: 10px; padding: 14px; margin-bottom: 12px; }
+    .title { font-weight: 700; font-size: 16px; }
+    .meta { color: #9ca3af; font-size: 13px; margin-top: 4px; }
+    audio { width: 100%; margin-top: 12px; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; margin: 12px 0 16px; }
+    button { background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 8px 12px; font-weight: 600; cursor: pointer; font-size: 13px; }
+    button.acc { background: #16a34a; }
+    button.rej { background: #dc2626; }
+    button.del { background: #4b5563; }
+    button.secondary { background: #374151; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    h2 { font-size: 13px; color: #d1d5db; margin: 16px 0 8px; text-transform: uppercase; letter-spacing: 0.04em; }
+    ul { list-style: none; padding: 0; margin: 0; }
+    li { background: #141820; border: 1px solid #262d3a; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 14px; }
+    .item-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .item-title { font-weight: 600; word-break: break-word; }
+    .item-sub { color: #9ca3af; font-size: 12px; }
+    .item-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+    .badge { background: #1f2937; color: #93c5fd; padding: 3px 8px; border-radius: 999px; font-size: 12px; white-space: nowrap; }
+    #status-toast { font-size: 12px; color: #93c5fd; min-height: 18px; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <div class="top-bar">
+      <div>
+        <h1>Oentoe Jukebox — Realtime Host</h1>
+        <div class="sub">Jalan di backend • Request masuk dari WA (!req / !vote)</div>
+      </div>
+      <span id="live-indicator" class="live-pill">REALTIME AKTIF</span>
+    </div>
+
+    <div class="pin-row">
+      <input id="pin-input" type="password" placeholder="PIN Host (default: oentoe123)" />
+      <button class="secondary" onclick="savePin()">Simpan PIN</button>
+    </div>
+
+    <div id="status-toast"></div>
+
+    <div class="now">
+      <div id="np-title" class="title">Belum ada lagu diputar</div>
+      <div id="np-meta" class="meta">Menunggu antrean atau Auto-DJ...</div>
+      <audio id="player" controls autoplay></audio>
+    </div>
+
+    <div class="controls">
+      <button onclick="skipTrack()">Skip / Next</button>
+      <button class="secondary" onclick="toggleAuto()">Toggle Auto-DJ</button>
+      <button class="secondary" onclick="refreshState()">Sync Sekarang</button>
+    </div>
+
+    <h2>Pending Request (ACC / Reject / Hapus)</h2>
+    <ul id="pending-list"></ul>
+
+    <h2>Antrean Approved</h2>
+    <ul id="approved-list"></ul>
+
+    <h2>Ditolak (Recent)</h2>
+    <ul id="rejected-list"></ul>
+  </div>
+
+  <script>
+    const audioEl = document.getElementById('player');
+    const toastEl = document.getElementById('status-toast');
+    const liveEl = document.getElementById('live-indicator');
+    const pinInput = document.getElementById('pin-input');
+    let currentSrc = '';
+    let busyAction = false;
+
+    const savedPin = localStorage.getItem('oentoe_host_pin') || 'oentoe123';
+    pinInput.value = savedPin;
+
+    function savePin() {
+      localStorage.setItem('oentoe_host_pin', pinInput.value.trim());
+      setToast('PIN Host disimpan di browser.');
+    }
+
+    function getPin() {
+      return (pinInput.value || '').trim();
+    }
+
+    function setToast(msg) {
+      toastEl.textContent = msg || '';
+    }
+
+    async function api(url, body = null) {
+      const headers = { 'Content-Type': 'application/json' };
+      const pin = getPin();
+      if (pin) headers['x-host-pin'] = pin;
+      const opts = body
+        ? { method: 'POST', headers, body: JSON.stringify({ ...body, pin }) }
+        : { headers };
+      const res = await fetch(url, opts);
+      return res.json();
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function render(sum) {
+      const np = sum.nowPlaying;
+      const npTitle = document.getElementById('np-title');
+      const npMeta = document.getElementById('np-meta');
+
+      if (np) {
+        npTitle.textContent = np.title + (np.isAutoDJ ? ' [Auto-DJ]' : '');
+        npMeta.textContent = (np.artist || 'YouTube') + ' • req: ' + (np.requestedBy || '-') + ' • Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
+        const playableUrl = np.streamUrl || np.url || '';
+        if (playableUrl && playableUrl !== currentSrc) {
+          currentSrc = playableUrl;
+          audioEl.src = playableUrl;
+          audioEl.play().catch(() => {});
+        }
+      } else {
+        npTitle.textContent = 'Kosong';
+        npMeta.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
+        currentSrc = '';
+        audioEl.removeAttribute('src');
+      }
+
+      const penUl = document.getElementById('pending-list');
+      penUl.innerHTML = sum.pending.length
+        ? sum.pending.map((p) => (
+            '<li>' +
+              '<div class="item-main">' +
+                '<span class="item-title">#' + p.number + ' ' + escapeHtml(p.query) + '</span>' +
+                '<span class="item-sub">oleh ' + escapeHtml(p.requesterName) + ' • ' + p.voters.length + ' vote</span>' +
+              '</div>' +
+              '<div class="item-actions">' +
+                '<button class="acc" onclick="accReq(' + p.number + ')">ACC</button>' +
+                '<button class="rej" onclick="rejReq(' + p.number + ')">Reject</button>' +
+                '<button class="del" onclick="delPending(' + p.number + ')">Hapus</button>' +
+              '</div>' +
+            '</li>'
+          )).join('')
+        : '<li><span>Belum ada pending request</span></li>';
+
+      const appUl = document.getElementById('approved-list');
+      appUl.innerHTML = sum.approvedQueue.length
+        ? sum.approvedQueue.map((q, i) => (
+            '<li>' +
+              '<div class="item-main">' +
+                '<span class="item-title">' + (i + 1) + '. ' + escapeHtml(q.title) + '</span>' +
+                '<span class="item-sub">' + escapeHtml(q.artist || 'YouTube') + ' • req: ' + escapeHtml(q.requestedBy) + '</span>' +
+              '</div>' +
+              '<div class="item-actions">' +
+                '<button class="del" onclick="delApproved(' + (i + 1) + ')">Hapus</button>' +
+              '</div>' +
+            '</li>'
+          )).join('')
+        : '<li><span>Antrean kosong</span></li>';
+
+      const rejUl = document.getElementById('rejected-list');
+      rejUl.innerHTML = (sum.rejected && sum.rejected.length)
+        ? sum.rejected.slice(0, 5).map((r) => (
+            '<li>' +
+              '<div class="item-main">' +
+                '<span class="item-title">' + escapeHtml(r.query) + '</span>' +
+                '<span class="item-sub">req: ' + escapeHtml(r.requesterName) + '</span>' +
+              '</div>' +
+              '<span class="badge">Ditolak</span>' +
+            '</li>'
+          )).join('')
+        : '<li><span>Belum ada yang ditolak</span></li>';
+    }
+
+    async function refreshState() {
+      const sum = await api('/api/status');
+      if (sum && !sum.error) render(sum);
+    }
+
+    async function accReq(num) {
+      if (busyAction) return;
+      busyAction = true;
+      setToast('Memproses ACC request #' + num + '...');
+      try {
+        const res = await api('/api/acc', { number: num, approvedBy: 'Web Host' });
+        if (res.summary) render(res.summary);
+        setToast(res.ok ? 'Di-ACC: ' + (res.approved?.title || '#' + num) : (res.error || 'Gagal ACC'));
+      } finally {
+        busyAction = false;
+      }
+    }
+
+    async function rejReq(num) {
+      if (busyAction) return;
+      busyAction = true;
+      try {
+        const res = await api('/api/reject', { number: num, rejectedBy: 'Web Host' });
+        if (res.summary) render(res.summary);
+        setToast(res.ok ? 'Request #' + num + ' ditolak.' : (res.error || 'Gagal reject'));
+      } finally {
+        busyAction = false;
+      }
+    }
+
+    async function delPending(num) {
+      if (busyAction) return;
+      busyAction = true;
+      try {
+        const res = await api('/api/delete-pending', { number: num });
+        if (res.summary) render(res.summary);
+        setToast(res.ok ? 'Request #' + num + ' dihapus.' : (res.error || 'Gagal hapus'));
+      } finally {
+        busyAction = false;
+      }
+    }
+
+    async function delApproved(indexOneBased) {
+      if (busyAction) return;
+      busyAction = true;
+      try {
+        const res = await api('/api/delete-approved', { index: indexOneBased });
+        if (res.summary) render(res.summary);
+        setToast(res.ok ? 'Lagu antrean #' + indexOneBased + ' dihapus.' : (res.error || 'Gagal hapus'));
+      } finally {
+        busyAction = false;
+      }
+    }
+
+    async function skipTrack() {
+      if (busyAction) return;
+      busyAction = true;
+      setToast('Pindah ke lagu berikutnya...');
+      try {
+        const res = await api('/api/skip', {});
+        if (res.summary) render(res.summary);
+        setToast(res.ok ? '' : (res.error || 'Gagal skip'));
+      } finally {
+        busyAction = false;
+      }
+    }
+
+    async function toggleAuto() {
+      const res = await api('/api/auto', {});
+      if (res.summary) render(res.summary);
+      if (!res.ok && res.error) setToast(res.error);
+    }
+
+    try {
+      const es = new EventSource('/api/stream');
+      es.onopen = () => { liveEl.textContent = 'REALTIME SSE'; };
+      es.onmessage = (ev) => {
+        if (!ev.data) return;
+        render(JSON.parse(ev.data));
+      };
+      es.onerror = () => { liveEl.textContent = 'POLLING SYNC'; };
+    } catch {
+      liveEl.textContent = 'POLLING SYNC';
+    }
+
+    refreshState();
+    setInterval(refreshState, 2500);
+  </script>
+</body>
+</html>`;
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, x-host-pin',
+    });
+    res.end();
+    return;
+  }
+
+  const urlPath = (req.url || '/').split('?')[0];
+
+  if (req.method === 'GET' && urlPath === '/') {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(HTML_PAGE);
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/stream') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'Access-Control-Allow-Origin': '*',
+    });
+    res.write(`data: ${JSON.stringify(getSummary())}\n\n`);
+    sseClients.add(res);
+    req.on('close', () => {
+      sseClients.delete(res);
+    });
+    return;
+  }
+
+  if (req.method === 'GET' && urlPath === '/api/status') {
+    return sendJson(res, 200, getSummary());
+  }
+
+  if (req.method === 'POST') {
+    const body = await readBody(req);
+    if (!isAuthorized(req, body)) {
+      return sendJson(res, 401, { error: 'PIN Host salah' });
+    }
+
+    if (urlPath === '/api/skip') {
+      await skipCurrentTrack();
+      scheduleServerAutoAdvance();
+      broadcastRealtime();
+      return sendJson(res, 200, { ok: true, summary: getSummary() });
+    }
+
+    if (urlPath === '/api/auto') {
+      const autoDJ = toggleAutoDJ(typeof body.enabled === 'boolean' ? body.enabled : null);
+      scheduleServerAutoAdvance();
+      broadcastRealtime();
+      return sendJson(res, 200, { ok: true, autoDJ, summary: getSummary() });
+    }
+
+    if (urlPath === '/api/req') {
+      if (!body.query) return sendJson(res, 400, { error: 'query wajib diisi' });
+      const item = addPendingRequest(String(body.query), body.requesterName || 'Web', body.requesterId || 'web');
+      broadcastRealtime();
+      return sendJson(res, 200, { ok: true, item, summary: getSummary() });
+    }
+
+    if (urlPath === '/api/vote') {
+      const updated = voteRequest(Number(body.number), body.voterId || 'web');
+      broadcastRealtime();
+      return sendJson(res, 200, { ok: Boolean(updated), updated, summary: getSummary() });
+    }
+
+    if (urlPath === '/api/acc') {
+      const approved = await approveRequest(Number(body.number || 1), body.approvedBy || 'Web Host');
+      scheduleServerAutoAdvance();
+      broadcastRealtime();
+      return sendJson(res, 200, { ok: Boolean(approved), approved, summary: getSummary() });
+    }
+
+    if (urlPath === '/api/reject') {
+      const removed = rejectRequest(Number(body.number), body.rejectedBy || 'Web Host');
+      broadcastRealtime();
+      return sendJson(res, 200, { ok: Boolean(removed), removed, summary: getSummary() });
+    }
+
+    if (urlPath === '/api/delete-pending') {
+      const removed = deletePendingRequest(Number(body.number));
+      broadcastRealtime();
+      return sendJson(res, 200, { ok: Boolean(removed), removed, summary: getSummary() });
+    }
+
+    if (urlPath === '/api/delete-approved') {
+      const removed = deleteApprovedItem(Number(body.index));
+      broadcastRealtime();
+      return sendJson(res, 200, { ok: Boolean(removed), removed, summary: getSummary() });
+    }
+  }
+
+  sendJson(res, 404, { error: 'Not found' });
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Oentoe Jukebox Realtime Host aktif di http://0.0.0.0:${PORT}`);
+  scheduleServerAutoAdvance();
+});
