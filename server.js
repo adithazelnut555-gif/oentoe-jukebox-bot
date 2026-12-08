@@ -64,7 +64,7 @@ function scheduleServerAutoAdvance() {
   const durationSec = typeof np.durationSec === 'number' && np.durationSec > 5 ? np.durationSec : 180;
   const startedMs = Date.parse(np.startedAt || np.approvedAt || new Date().toISOString());
   const elapsedSec = Number.isFinite(startedMs) ? Math.max(0, (Date.now() - startedMs) / 1000) : 0;
-  const remainingMs = Math.max(1500, (durationSec - elapsedSec + 2) * 1000);
+  const remainingMs = Math.max(1200, (durationSec - elapsedSec + 1.5) * 1000);
 
   autoTimer = setTimeout(async () => {
     if (isAutoAdvancing) return;
@@ -196,14 +196,8 @@ const HTML_PAGE = `<!DOCTYPE html>
       <button class="secondary" onclick="refreshState()">Sync Sekarang</button>
     </div>
 
-    <h2>Pending Request (ACC / Reject / Hapus)</h2>
+    <h2>ANTREAN LAGU AKTIF (URUTAN VOTE)</h2>
     <ul id="pending-list"></ul>
-
-    <h2>Antrean Approved</h2>
-    <ul id="approved-list"></ul>
-
-    <h2>Ditolak (Recent)</h2>
-    <ul id="rejected-list"></ul>
   </div>
 
   <script>
@@ -249,6 +243,83 @@ const HTML_PAGE = `<!DOCTYPE html>
         .replace(/"/g, '&quot;');
     }
 
+    
+    let userTargetVolume = 1.0;
+    let fadeRafId = null;
+    let isFadingOut = false;
+
+    function cancelFade() {
+      if (fadeRafId) {
+        cancelAnimationFrame(fadeRafId);
+        fadeRafId = null;
+      }
+    }
+
+    function fadeAudioTo(audioEl, targetVol, durationMs = 1500) {
+      return new Promise((resolve) => {
+        if (!audioEl) return resolve();
+        cancelFade();
+        const clampedTarget = Math.max(0, Math.min(1, targetVol));
+        const startVol = audioEl.volume;
+        if (Math.abs(startVol - clampedTarget) < 0.01 || durationMs <= 0) {
+          audioEl.volume = clampedTarget;
+          return resolve();
+        }
+        const startTime = performance.now();
+        function step(now) {
+          const progress = Math.min(1, (now - startTime) / durationMs);
+          // Ease-in-out cubic untuk perpindahan volume yang terasa lembut
+          const eased = progress < 0.5
+            ? 4 * progress * progress * progress
+            : 1 - Math.pow(-2 * progress + 2, 3) / 2;
+          audioEl.volume = Math.max(0, Math.min(1, startVol + (clampedTarget - startVol) * eased));
+          if (progress < 1) {
+            fadeRafId = requestAnimationFrame(step);
+          } else {
+            fadeRafId = null;
+            resolve();
+          }
+        }
+        fadeRafId = requestAnimationFrame(step);
+      });
+    }
+
+    function setupSmoothAudioTransitions(audioEl, onTrackFinish) {
+      if (!audioEl || audioEl.dataset.smoothBound) return;
+      audioEl.dataset.smoothBound = '1';
+
+      audioEl.addEventListener('volumechange', () => {
+        if (!isFadingOut && audioEl.volume > 0.02) {
+          userTargetVolume = audioEl.volume;
+        }
+      });
+
+      audioEl.addEventListener('play', () => {
+        isFadingOut = false;
+        audioEl.volume = 0.02;
+        fadeAudioTo(audioEl, userTargetVolume || 1.0, 1600);
+      });
+
+      audioEl.addEventListener('timeupdate', () => {
+        if (!audioEl.duration || !Number.isFinite(audioEl.duration)) return;
+        const remainingSec = audioEl.duration - audioEl.currentTime;
+        if (remainingSec > 0 && remainingSec <= 1.8 && !isFadingOut && !audioEl.paused) {
+          isFadingOut = true;
+          fadeAudioTo(audioEl, 0, 1600);
+        }
+      });
+
+      audioEl.addEventListener('ended', async () => {
+        if (isFadingOut) {
+          await fadeAudioTo(audioEl, 0, 300);
+        }
+        isFadingOut = false;
+        if (typeof onTrackFinish === 'function') {
+          await onTrackFinish();
+        }
+      });
+    }
+
     function render(sum) {
       const np = sum.nowPlaying;
       const npTitle = document.getElementById('np-title');
@@ -287,34 +358,10 @@ const HTML_PAGE = `<!DOCTYPE html>
           )).join('')
         : '<li><span>Belum ada pending request</span></li>';
 
-      const appUl = document.getElementById('approved-list');
-      appUl.innerHTML = sum.approvedQueue.length
-        ? sum.approvedQueue.map((q, i) => (
-            '<li>' +
-              '<div class="item-main">' +
-                '<span class="item-title">' + (i + 1) + '. ' + escapeHtml(q.title) + '</span>' +
-                '<span class="item-sub">' + escapeHtml(q.artist || 'YouTube') + ' • req: ' + escapeHtml(q.requestedBy) + '</span>' +
-              '</div>' +
-              '<div class="item-actions">' +
-                '<button class="del" onclick="delApproved(' + (i + 1) + ')">Hapus</button>' +
-              '</div>' +
-            '</li>'
-          )).join('')
-        : '<li><span>Antrean kosong</span></li>';
-
-      const rejUl = document.getElementById('rejected-list');
-      rejUl.innerHTML = (sum.rejected && sum.rejected.length)
-        ? sum.rejected.slice(0, 5).map((r) => (
-            '<li>' +
-              '<div class="item-main">' +
-                '<span class="item-title">' + escapeHtml(r.query) + '</span>' +
-                '<span class="item-sub">req: ' + escapeHtml(r.requesterName) + '</span>' +
-              '</div>' +
-              '<span class="badge">Ditolak</span>' +
-            '</li>'
-          )).join('')
-        : '<li><span>Belum ada yang ditolak</span></li>';
-    }
+      const appEl = document.getElementById('approved-list');
+      if (appEl && appEl.parentElement) appEl.parentElement.style.display = 'none';
+      const rejEl = document.getElementById('rejected-list');
+      if (rejEl && rejEl.parentElement) rejEl.parentElement.style.display = 'none';
 
     async function refreshState() {
       const sum = await api('/api/status');
@@ -371,11 +418,15 @@ const HTML_PAGE = `<!DOCTYPE html>
     }
 
     async function skipTrack() {
-      if (busyAction) return;
-      busyAction = true;
-      setToast('Pindah ke lagu berikutnya...');
-      try {
-        const res = await api('/api/skip', {});
+      const p = document.getElementById('player');
+      if (p && !p.paused && p.volume > 0.02) {
+        isFadingOut = true;
+        await fadeAudioTo(p, 0, 1200);
+      }
+      const res = await api('/api/skip', {});
+      isFadingOut = false;
+      if (res && res.summary) render(res.summary);
+    });
         if (res.summary) render(res.summary);
         setToast(res.ok ? '' : (res.error || 'Gagal skip'));
       } finally {
