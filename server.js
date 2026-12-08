@@ -207,21 +207,25 @@ const HTML_PAGE = `<!DOCTYPE html>
     const pinInput = document.getElementById('pin-input');
     let currentSrc = '';
     let busyAction = false;
+    let userTargetVolume = 1.0;
+    let fadeRafId = null;
+    let isFadingOut = false;
 
     const savedPin = localStorage.getItem('oentoe_host_pin') || 'oentoe123';
-    pinInput.value = savedPin;
+    if (pinInput) pinInput.value = savedPin;
+
+    function setToast(msg) {
+      if (toastEl) toastEl.textContent = msg || '';
+    }
 
     function savePin() {
-      localStorage.setItem('oentoe_host_pin', pinInput.value.trim());
-      setToast('PIN Host disimpan di browser.');
+      const val = (pinInput && pinInput.value ? pinInput.value : '').trim() || 'oentoe123';
+      localStorage.setItem('oentoe_host_pin', val);
+      setToast('PIN Host disimpan: ' + val);
     }
 
     function getPin() {
-      return (pinInput.value || '').trim();
-    }
-
-    function setToast(msg) {
-      toastEl.textContent = msg || '';
+      return ((pinInput && pinInput.value) || localStorage.getItem('oentoe_host_pin') || 'oentoe123').trim();
     }
 
     async function api(url, body = null) {
@@ -243,11 +247,6 @@ const HTML_PAGE = `<!DOCTYPE html>
         .replace(/"/g, '&quot;');
     }
 
-    
-    let userTargetVolume = 1.0;
-    let fadeRafId = null;
-    let isFadingOut = false;
-
     function cancelFade() {
       if (fadeRafId) {
         cancelAnimationFrame(fadeRafId);
@@ -255,12 +254,12 @@ const HTML_PAGE = `<!DOCTYPE html>
       }
     }
 
-    function fadeAudioTo(audioEl, targetVol, durationMs = 1500) {
+    function fadeAudioTo(targetVol, durationMs = 1500) {
       return new Promise((resolve) => {
         if (!audioEl) return resolve();
         cancelFade();
         const clampedTarget = Math.max(0, Math.min(1, targetVol));
-        const startVol = audioEl.volume;
+        const startVol = typeof audioEl.volume === 'number' ? audioEl.volume : 1;
         if (Math.abs(startVol - clampedTarget) < 0.01 || durationMs <= 0) {
           audioEl.volume = clampedTarget;
           return resolve();
@@ -268,7 +267,6 @@ const HTML_PAGE = `<!DOCTYPE html>
         const startTime = performance.now();
         function step(now) {
           const progress = Math.min(1, (now - startTime) / durationMs);
-          // Ease-in-out cubic untuk perpindahan volume yang terasa lembut
           const eased = progress < 0.5
             ? 4 * progress * progress * progress
             : 1 - Math.pow(-2 * progress + 2, 3) / 2;
@@ -284,8 +282,7 @@ const HTML_PAGE = `<!DOCTYPE html>
       });
     }
 
-    function setupSmoothAudioTransitions(audioEl, onTrackFinish) {
-      if (!audioEl || audioEl.dataset.smoothBound) return;
+    if (audioEl && !audioEl.dataset.smoothBound) {
       audioEl.dataset.smoothBound = '1';
 
       audioEl.addEventListener('volumechange', () => {
@@ -297,7 +294,7 @@ const HTML_PAGE = `<!DOCTYPE html>
       audioEl.addEventListener('play', () => {
         isFadingOut = false;
         audioEl.volume = 0.02;
-        fadeAudioTo(audioEl, userTargetVolume || 1.0, 1600);
+        fadeAudioTo(userTargetVolume || 1.0, 1600);
       });
 
       audioEl.addEventListener('timeupdate', () => {
@@ -305,56 +302,65 @@ const HTML_PAGE = `<!DOCTYPE html>
         const remainingSec = audioEl.duration - audioEl.currentTime;
         if (remainingSec > 0 && remainingSec <= 1.8 && !isFadingOut && !audioEl.paused) {
           isFadingOut = true;
-          fadeAudioTo(audioEl, 0, 1600);
+          fadeAudioTo(0, 1600);
         }
       });
 
       audioEl.addEventListener('ended', async () => {
         if (isFadingOut) {
-          await fadeAudioTo(audioEl, 0, 300);
+          await fadeAudioTo(0, 300);
         }
         isFadingOut = false;
-        if (typeof onTrackFinish === 'function') {
-          await onTrackFinish();
+        if (!busyAction) {
+          await skipTrack(true);
         }
       });
     }
 
     function render(sum) {
+      if (!sum || sum.error) return;
       const np = sum.nowPlaying;
       const npTitle = document.getElementById('np-title');
       const npMeta = document.getElementById('np-meta');
 
       if (np) {
-        npTitle.textContent = np.title + (np.isAutoDJ ? ' [Auto-DJ]' : '');
-        npMeta.textContent = (np.artist || 'YouTube') + ' • req: ' + (np.requestedBy || '-') + ' • Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
+        if (npTitle) npTitle.textContent = (np.title || 'Judul tidak diketahui') + (np.isAutoDJ ? ' [Auto-DJ]' : '');
+        if (npMeta) {
+          npMeta.textContent =
+            (np.artist || 'YouTube') +
+            ' • req: ' + (np.requestedBy || '-') +
+            ' • Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
+        }
         const playableUrl = np.streamUrl || np.url || '';
-        if (playableUrl && playableUrl !== currentSrc) {
+        if (playableUrl && playableUrl !== currentSrc && audioEl) {
           currentSrc = playableUrl;
           audioEl.src = playableUrl;
           audioEl.play().catch(() => {});
         }
       } else {
-        npTitle.textContent = 'Kosong';
-        npMeta.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
+        if (npTitle) npTitle.textContent = 'Belum ada lagu diputar';
+        if (npMeta) npMeta.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF') + ' • Menunggu antrean atau Auto-DJ...';
         currentSrc = '';
-        audioEl.removeAttribute('src');
+        if (audioEl) audioEl.removeAttribute('src');
       }
 
       const penUl = document.getElementById('pending-list');
-      penUl.innerHTML = sum.pending.length
-        ? sum.pending.map((p) => (
-            '<li>' +
-              '<div class="item-main">' +
-                '<span class="item-title">#' + p.number + ' ' + escapeHtml(p.query) + '</span>' +
-                '<span class="item-sub">oleh ' + escapeHtml(p.requesterName) + ' • ' + p.voters.length + ' vote</span>' +
-              '</div>' +
-              '<div class="item-actions">' +
-                '<button class="del" onclick="delPending(' + p.number + ')">Hapus</button>' +
-              '</div>' +
-            '</li>'
-          )).join('')
-        : '<li><span>Belum ada pending request</span></li>';
+      const queueItems = Array.isArray(sum.pending) ? sum.pending : [];
+      if (penUl) {
+        penUl.innerHTML = queueItems.length
+          ? queueItems.map((p, idx) => (
+              '<li>' +
+                '<div class="item-main">' +
+                  '<span class="item-title">#' + (p.number || (idx + 1)) + ' ' + escapeHtml(p.query || p.title || '') + '</span>' +
+                  '<span class="item-sub">oleh ' + escapeHtml(p.requesterName || p.requestedBy || '-') + ' • ' + ((p.voters && p.voters.length) || p.votes || 0) + ' vote</span>' +
+                '</div>' +
+                '<div class="item-actions">' +
+                  '<button class="del" onclick="delPending(' + (p.number || (idx + 1)) + ')">Hapus</button>' +
+                '</div>' +
+              '</li>'
+            )).join('')
+          : '<li><span>Belum ada antrean aktif</span></li>';
+      }
 
       const appEl = document.getElementById('approved-list');
       if (appEl && appEl.parentElement) appEl.parentElement.style.display = 'none';
@@ -363,75 +369,87 @@ const HTML_PAGE = `<!DOCTYPE html>
     }
 
     async function refreshState() {
-      const sum = await api('/api/status');
-      if (sum && !sum.error) render(sum);
+      try {
+        const sum = await api('/api/status');
+        if (sum && !sum.error) {
+          render(sum);
+          setToast('Status tersinkron.');
+        } else {
+          setToast(sum && sum.error ? sum.error : 'Gagal memuat status.');
+        }
+      } catch (err) {
+        setToast('Gagal terhubung ke server: ' + err.message);
+      }
     }
 
-        }
-
-        }
-
-    async function delPending(num) {
+    async function skipTrack(fromEnded = false) {
       if (busyAction) return;
       busyAction = true;
+      if (!fromEnded) setToast('Memutar lagu berikutnya...');
       try {
-        const res = await api('/api/delete-pending', { number: num });
-        if (res.summary) render(res.summary);
-        setToast(res.ok ? 'Request #' + num + ' dihapus.' : (res.error || 'Gagal hapus'));
-      } finally {
-        busyAction = false;
-      }
-    }
-
-    async function delApproved(indexOneBased) {
-      if (busyAction) return;
-      busyAction = true;
-      try {
-        const res = await api('/api/delete-approved', { index: indexOneBased });
-        if (res.summary) render(res.summary);
-        setToast(res.ok ? 'Lagu antrean #' + indexOneBased + ' dihapus.' : (res.error || 'Gagal hapus'));
-      } finally {
-        busyAction = false;
-      }
-    }
-
-    async function skipTrack() {
-      const p = document.getElementById('player');
-      if (p && !p.paused && p.volume > 0.02) {
-        isFadingOut = true;
-        await fadeAudioTo(p, 0, 1200);
-      }
-      const res = await api('/api/skip', {});
-      isFadingOut = false;
-      if (res && res.summary) render(res.summary);
-    });
-        if (res.summary) render(res.summary);
-        setToast(res.ok ? '' : (res.error || 'Gagal skip'));
+        if (audioEl && !audioEl.paused && audioEl.volume > 0.02) {
+          isFadingOut = true;
+          await fadeAudioTo(0, 1100);
+        }
+        const res = await api('/api/skip', {});
+        isFadingOut = false;
+        if (res && res.summary) render(res.summary);
+        setToast(res && res.ok ? 'Lagu berganti.' : ((res && res.error) || 'Tidak ada lagu berikutnya'));
+      } catch (err) {
+        isFadingOut = false;
+        setToast('Error skip: ' + err.message);
       } finally {
         busyAction = false;
       }
     }
 
     async function toggleAuto() {
-      const res = await api('/api/auto', {});
-      if (res.summary) render(res.summary);
-      if (!res.ok && res.error) setToast(res.error);
+      if (busyAction) return;
+      busyAction = true;
+      setToast('Mengubah mode Auto-DJ...');
+      try {
+        const res = await api('/api/auto-dj', {});
+        if (res && res.summary) render(res.summary);
+        setToast(res && res.ok ? ('Auto-DJ: ' + (res.autoDJ ? 'ON' : 'OFF')) : ((res && res.error) || 'Gagal toggle Auto-DJ'));
+      } catch (err) {
+        setToast('Error Auto-DJ: ' + err.message);
+      } finally {
+        busyAction = false;
+      }
+    }
+
+    async function delPending(num) {
+      if (busyAction) return;
+      busyAction = true;
+      setToast('Menghapus antrean #' + num + '...');
+      try {
+        const res = await api('/api/delete-pending', { number: num });
+        if (res && res.summary) render(res.summary);
+        setToast(res && res.ok ? ('Antrean #' + num + ' dihapus.') : ((res && res.error) || 'Gagal menghapus antrean'));
+      } catch (err) {
+        setToast('Error hapus antrean: ' + err.message);
+      } finally {
+        busyAction = false;
+      }
     }
 
     try {
-      const es = new EventSource('/api/stream');
-      es.onopen = () => { liveEl.textContent = 'REALTIME SSE'; };
-      es.onmessage = (ev) => {
-        if (!ev.data) return;
-        render(JSON.parse(ev.data));
+      const es = new EventSource('/events');
+      es.onopen = () => {
+        if (liveEl) liveEl.textContent = 'REALTIME AKTIF';
       };
-      es.onerror = () => { liveEl.textContent = 'POLLING SYNC'; };
-    } catch {
-      liveEl.textContent = 'POLLING SYNC';
-    }
+      es.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          render(data);
+        } catch {}
+      };
+      es.onerror = () => {
+        if (liveEl) liveEl.textContent = 'RECONNECTING...';
+      };
+    } catch {}
 
     refreshState();
-    setInterval(refreshState, 2500);
   </script>
 </body>
 </html>`;
