@@ -6,6 +6,7 @@ const {
   addPendingRequest,
   voteRequest,
   skipCurrentTrack,
+  playManualTrackById,
   toggleAutoDJ,
   getSummary,
   resolveAudioStreamUrl,
@@ -192,6 +193,22 @@ const server = http.createServer(async (req, res) => {
     broadcastRealtime();
     res.writeHead(updated ? 200 : 404, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end(JSON.stringify(updated || { error: 'Not found' }));
+    return;
+  }
+
+
+  if (req.method === 'POST' && urlPath === '/api/play-manual') {
+    const body = await readBody(req);
+    if (!isAuthorized(req, body)) {
+      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: 'PIN salah' }));
+      return;
+    }
+    const played = await playManualTrackById(body.id);
+    broadcastRealtime();
+    scheduleAutoAdvance();
+    res.writeHead(played ? 200 : 404, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end(JSON.stringify({ nowPlaying: played, summary: getSummary() }));
     return;
   }
 

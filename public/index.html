@@ -12,7 +12,6 @@
       --muted: #9aa4bf;
       --accent: #38bdf8;
       --accent2: #22c55e;
-      --danger: #ef4444;
       --border: #272e3f;
     }
     * { box-sizing: border-box; }
@@ -53,7 +52,6 @@
     }
     button.primary { background: var(--accent); color: #061018; border: none; }
     button.ok { background: var(--accent2); color: #051309; border: none; }
-    button.warn { background: var(--danger); color: #fff; border: none; }
     audio { width: 100%; margin-top: 10px; }
     ul { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
     li {
@@ -66,6 +64,7 @@
       align-items: center;
       gap: 8px;
     }
+    .actions { display: flex; gap: 6px; }
     .badge { font-size: 12px; color: var(--accent); }
   </style>
 </head>
@@ -75,12 +74,12 @@
       <h1>Oentoe Jukebox Realtime</h1>
       <div id="status-line" class="muted">Menghubungkan ke stream realtime...</div>
       <div id="np-title" style="margin-top:10px;font-size:17px;font-weight:700;">Belum ada lagu diputar</div>
-      <div id="np-meta" class="muted">Menunggu antrean atau Auto-DJ...</div>
-      <audio id="player" controls preload="none"></audio>
+      <div id="np-meta" class="muted">Algoritma Anti-Repeat aktif • Transisi cepat 1–2 detik</div>
+      <audio id="player" controls preload="auto"></audio>
       <div class="row">
-        <button id="btn-skip" class="primary">Skip / Next</button>
+        <button id="btn-skip" class="primary">Next / Ganti Cepat</button>
         <button id="btn-autodj">Auto-DJ: ...</button>
-        <button id="btn-sync">Sync Sekarang</button>
+        <button id="btn-sync">Sync</button>
         <input id="pin-input" type="password" placeholder="Host PIN (default: oentoe123)" style="max-width:210px;" />
       </div>
     </div>
@@ -109,10 +108,53 @@
     const pinInput = document.getElementById('pin-input');
 
     let currentTrackKey = '';
+    let switchTimer = null;
+    let isSwitching = false;
 
     function getPin() {
       return (pinInput.value || 'oentoe123').trim();
     }
+
+    function fastSwitchAudio(audioSrc) {
+      if (switchTimer) clearTimeout(switchTimer);
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+
+      // Jeda singkat 1.2 detik agar transisi mulus tanpa menggantung
+      switchTimer = setTimeout(() => {
+        player.src = audioSrc;
+        player.load();
+        player.play().catch(() => {});
+      }, 1200);
+    }
+
+    async function triggerFastNext() {
+      if (isSwitching) return;
+      isSwitching = true;
+      btnSkip.disabled = true;
+      try {
+        await fetch('/api/skip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-host-pin': getPin() },
+          body: JSON.stringify({ pin: getPin() }),
+        });
+        await syncNow();
+      } finally {
+        isSwitching = false;
+        btnSkip.disabled = false;
+      }
+    }
+
+    // Jika audio selesai atau error/macet, otomatis ganti dalam ~1.5 detik
+    player.addEventListener('ended', () => {
+      setTimeout(() => { triggerFastNext(); }, 1200);
+    });
+    player.addEventListener('error', () => {
+      if (player.getAttribute('src')) {
+        setTimeout(() => { triggerFastNext(); }, 1500);
+      }
+    });
 
     function renderState(sum) {
       if (!sum) return;
@@ -124,20 +166,19 @@
         const streamOk = Boolean(np.streamUrl);
         npMeta.textContent =
           (np.requestedBy ? 'Req: ' + np.requestedBy + ' • ' : '') +
-          (streamOk ? 'Stream siap via /api/audio' : 'Stream sedang diproses...');
+          'Riwayat terputar: ' + Number(sum.playedCount || 0) + ' • ' +
+          (streamOk ? 'Stream siap (/api/audio)' : 'Menyiapkan stream...');
 
         const trackKey = String(np.id || np.url || np.title || '') + '|' + String(np.startedAt || '');
         if (streamOk && trackKey !== currentTrackKey) {
           currentTrackKey = trackKey;
           const audioSrc = '/api/audio?t=' + encodeURIComponent(trackKey);
-          player.src = audioSrc;
-          player.load();
-          player.play().catch(() => {});
+          fastSwitchAudio(audioSrc);
         }
       } else {
         currentTrackKey = '';
         npTitle.textContent = 'Belum ada lagu diputar';
-        npMeta.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF') + ' • Menunggu antrean...';
+        npMeta.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF') + ' • Riwayat terputar: ' + Number(sum.playedCount || 0);
         player.removeAttribute('src');
       }
 
@@ -145,13 +186,29 @@
       pendingList.innerHTML = '';
       if (!items.length) {
         const li = document.createElement('li');
-        li.innerHTML = '<span class="muted">Antrean kosong</span>';
+        li.innerHTML = '<span class="muted">Antrean kosong (Auto-DJ anti-repeat aktif)</span>';
         pendingList.appendChild(li);
       } else {
         for (const item of items) {
           const li = document.createElement('li');
           const left = document.createElement('div');
           left.innerHTML = '<div><strong>' + escapeHtml(item.title) + '</strong></div><div class="muted">' + escapeHtml(item.requestedBy || 'Guest') + ' • <span class="badge">Vote ' + Number(item.votes || 0) + '</span></div>';
+
+          const actions = document.createElement('div');
+          actions.className = 'actions';
+
+          const manualBtn = document.createElement('button');
+          manualBtn.className = 'ok';
+          manualBtn.textContent = 'Setel Manual';
+          manualBtn.onclick = async () => {
+            await fetch('/api/play-manual', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'x-host-pin': getPin() },
+              body: JSON.stringify({ id: item.id, pin: getPin() }),
+            });
+            await syncNow();
+          };
+
           const voteBtn = document.createElement('button');
           voteBtn.textContent = '+1 Vote';
           voteBtn.onclick = async () => {
@@ -161,8 +218,11 @@
               body: JSON.stringify({ id: item.id }),
             });
           };
+
+          actions.appendChild(manualBtn);
+          actions.appendChild(voteBtn);
           li.appendChild(left);
-          li.appendChild(voteBtn);
+          li.appendChild(actions);
           pendingList.appendChild(li);
         }
       }
@@ -183,20 +243,7 @@
     }
 
     btnSync.onclick = syncNow;
-
-    btnSkip.onclick = async () => {
-      btnSkip.disabled = true;
-      try {
-        await fetch('/api/skip', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-host-pin': getPin() },
-          body: JSON.stringify({ pin: getPin() }),
-        });
-        await syncNow();
-      } finally {
-        btnSkip.disabled = false;
-      }
-    };
+    btnSkip.onclick = triggerFastNext;
 
     btnAutoDJ.onclick = async () => {
       await fetch('/api/autodj', {
@@ -224,7 +271,7 @@
     };
 
     const es = new EventSource('/api/stream');
-    es.onopen = () => { statusLine.textContent = 'Terhubung realtime ke server'; };
+    es.onopen = () => { statusLine.textContent = 'Terhubung realtime • Transisi 1–2 detik'; };
     es.onmessage = (ev) => {
       try {
         renderState(JSON.parse(ev.data));
