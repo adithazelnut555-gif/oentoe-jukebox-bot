@@ -122,11 +122,9 @@
       player.load();
 
       // Jeda singkat 1.2 detik agar transisi mulus tanpa menggantung
-      switchTimer = setTimeout(() => {
-        player.src = audioSrc;
-        player.load();
-        player.play().catch(() => {});
-      }, 1200);
+      player.src = audioSrc;
+      player.load();
+      player.play().catch(() => {});
     }
 
     async function triggerFastNext() {
@@ -271,7 +269,7 @@
     };
 
     const es = new EventSource('/api/stream');
-    es.onopen = () => { statusLine.textContent = 'Terhubung realtime • Transisi 1–2 detik'; };
+    es.onopen = () => { statusLine.textContent = 'Terhubung realtime • Respon instan • Ganti 1–2 detik'; };
     es.onmessage = (ev) => {
       try {
         renderState(JSON.parse(ev.data));

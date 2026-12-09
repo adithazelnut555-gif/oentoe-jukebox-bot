@@ -19,6 +19,10 @@ const DEFAULT_STATE = {
   ],
 };
 
+const streamCache = new Map();
+const searchCache = new Map();
+let prefetchBusy = false;
+
 function normalizeKey(track) {
   if (!track) return '';
   const idPart = String(track.id || '').trim().toLowerCase();
@@ -53,7 +57,9 @@ function loadState() {
 }
 
 function saveState(state) {
-  fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2), 'utf8');
+  try {
+    fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2), 'utf8');
+  } catch {}
 }
 
 function markPlayed(state, track) {
@@ -81,9 +87,9 @@ function wasAlreadyPlayed(state, track) {
   return hist.some((h) => h.key === key);
 }
 
-function runCmd(bin, args, timeoutMs = 4500) {
+function runCmd(bin, args, timeoutMs = 2500) {
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 1024 * 1024 * 6 }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 1024 * 1024 * 4 }, (err, stdout, stderr) => {
       if (err) {
         reject(new Error((stderr || err.message || 'Command failed').trim()));
         return;
@@ -95,81 +101,69 @@ function runCmd(bin, args, timeoutMs = 4500) {
 
 async function resolveAudioStreamUrl(url) {
   if (!url || !/^https?:\/\//i.test(url)) return '';
+  const cached = streamCache.get(url);
+  if (cached && Date.now() - cached.ts < 1000 * 60 * 15) {
+    return cached.streamUrl;
+  }
+
   const bins = process.platform === 'win32' ? ['yt-dlp.exe', 'yt-dlp'] : ['yt-dlp'];
   const args = ['-f', 'bestaudio[ext=m4a]/bestaudio/best', '-g', '--no-playlist', '--no-warnings', url];
 
   for (const bin of bins) {
     try {
-      const out = await runCmd(bin, args, 4500);
+      const out = await runCmd(bin, args, 2600);
       const firstLine = out
         .split(/\r?\n/)
         .map((s) => s.trim())
         .find((s) => /^https?:\/\//i.test(s));
-      if (firstLine) return firstLine;
-    } catch {
-      // lanjut ke kandidat berikutnya
-    }
+      if (firstLine) {
+        streamCache.set(url, { streamUrl: firstLine, ts: Date.now() });
+        return firstLine;
+      }
+    } catch {}
   }
   return '';
 }
 
 async function searchTracks(query) {
-  const q = String(query || '').trim();
+  const q = String(query || '').trim().toLowerCase();
   if (!q) return [];
+  const cached = searchCache.get(q);
+  if (cached && Date.now() - cached.ts < 1000 * 60 * 10) {
+    return cached.items;
+  }
+
   const bins = process.platform === 'win32' ? ['yt-dlp.exe', 'yt-dlp'] : ['yt-dlp'];
-  const args = ['ytsearch6:' + q, '--dump-single-json', '--flat-playlist', '--no-warnings'];
+  const args = ['ytsearch4:' + q, '--dump-single-json', '--flat-playlist', '--no-warnings'];
 
   for (const bin of bins) {
     try {
-      const out = await runCmd(bin, args, 4500);
+      const out = await runCmd(bin, args, 2600);
       const parsed = JSON.parse(out);
       const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
-      return entries.map((item, idx) => ({
+      const items = entries.map((item, idx) => ({
         id: item.id || `${Date.now()}_${idx}`,
         title: item.title || 'Untitled Track',
         url: item.webpage_url || item.url || (item.id ? `https://www.youtube.com/watch?v=${item.id}` : ''),
         duration: Number(item.duration || 0),
         query: q,
       }));
-    } catch {
-      // lanjut
-    }
+      if (items.length) {
+        searchCache.set(q, { items, ts: Date.now() });
+        return items;
+      }
+    } catch {}
   }
   return [];
 }
 
-async function attachStreamUrl(track) {
-  if (!track || typeof track !== 'object') return null;
-  const existing = typeof track.streamUrl === 'string' ? track.streamUrl.trim() : '';
-  if (/^https?:\/\//i.test(existing)) {
-    return { ...track, streamUrl: existing };
-  }
-  const targetUrl = track.url || (track.id ? `https://www.youtube.com/watch?v=${track.id}` : '');
-  const resolved = await resolveAudioStreamUrl(targetUrl);
-  return {
-    ...track,
-    url: targetUrl,
-    streamUrl: resolved || '',
-  };
-}
-
-// Algoritma skor untuk memilih kandidat terbaik di antrean / Auto-DJ
 function scoreCandidate(item, state, index = 0) {
   let score = 0;
-  const votes = Number(item.votes || 0);
-  score += votes * 25;
-
-  // Posisi lebih awal mendapat sedikit bonus
+  score += Number(item.votes || 0) * 25;
   score += Math.max(0, 15 - index * 2);
-
-  // Durasi ideal 45s - 10m mendapat bonus ringan
   const dur = Number(item.duration || 0);
   if (dur >= 45 && dur <= 600) score += 8;
-
-  // Jika sudah pernah diputar, beri penalti besar agar algoritma menghindari repeat
-  if (wasAlreadyPlayed(state, item)) {
-    score -= 10000;
-  }
+  if (wasAlreadyPlayed(state, item)) score -= 10000;
   return score;
 }
 
@@ -187,6 +181,51 @@ function pickBestFromList(list, state, allowPlayed = false) {
 
   if (!ranked.length) return { track: null, index: -1 };
   return { track: ranked[0].item, index: ranked[0].index };
+}
+
+function prefetchInBackground(onDone) {
+  if (prefetchBusy) return;
+  prefetchBusy = true;
+
+  (async () => {
+    try {
+      const state = loadState();
+      // 1. Jika nowPlaying belum punya streamUrl dan punya url, resolve streamUrl di latar belakang
+      if (state.nowPlaying && !state.nowPlaying.streamUrl && state.nowPlaying.url) {
+        const sUrl = await resolveAudioStreamUrl(state.nowPlaying.url);
+        if (sUrl) {
+          const fresh = loadState();
+          if (fresh.nowPlaying && fresh.nowPlaying.url === state.nowPlaying.url) {
+            fresh.nowPlaying.streamUrl = sUrl;
+            saveState(fresh);
+            if (typeof onDone === 'function') onDone();
+          }
+        }
+      }
+
+      // 2. Isi stok kandidat baru di approvedQueue jika kosong & autoDJ aktif
+      const latest = loadState();
+      if (latest.autoDJ && latest.approvedQueue.length === 0 && latest.pending.length === 0) {
+        const pool = latest.fallbackQueries.length ? latest.fallbackQueries : DEFAULT_STATE.fallbackQueries;
+        const q = pool[Math.floor(Math.random() * pool.length)];
+        const hits = await searchTracks(q);
+        const freshCandidates = hits.filter((h) => !wasAlreadyPlayed(latest, h)).slice(0, 3);
+        if (freshCandidates.length > 0) {
+          const updated = loadState();
+          for (const c of freshCandidates) {
+            if (!updated.approvedQueue.some((x) => normalizeKey(x) === normalizeKey(c))) {
+              updated.approvedQueue.push(c);
+            }
+          }
+          saveState(updated);
+          if (typeof onDone === 'function') onDone();
+        }
+      }
+    } catch {}
+    finally {
+      prefetchBusy = false;
+    }
+  })();
 }
 
 function addPendingRequest({ id, title, url, duration, requestedBy }) {
@@ -266,18 +305,22 @@ async function playManualTrackById(id) {
   if (!chosen) return null;
   if (state.nowPlaying) markPlayed(state, state.nowPlaying);
 
-  const resolvedTrack = await attachStreamUrl({
+  const cachedStream = chosen.url && streamCache.get(chosen.url) ? streamCache.get(chosen.url).streamUrl : '';
+  const track = {
     ...chosen,
+    streamUrl: chosen.streamUrl || cachedStream || '',
     manual: true,
     startedAt: new Date().toISOString(),
-  });
+  };
 
-  state.nowPlaying = resolvedTrack;
-  markPlayed(state, resolvedTrack);
+  state.nowPlaying = track;
+  markPlayed(state, track);
   saveState(state);
-  return resolvedTrack;
+  prefetchInBackground();
+  return track;
 }
 
+// Respon instan: langsung pilih kandidat yang siap tanpa menahan klik menunggu yt-dlp
 async function skipCurrentTrack() {
   const state = loadState();
   if (state.nowPlaying) {
@@ -286,13 +329,11 @@ async function skipCurrentTrack() {
 
   let nextTrack = null;
 
-  // 1. Cek approvedQueue (hanya lagu yang belum pernah diputar)
   const appPick = pickBestFromList(state.approvedQueue, state, false);
   if (appPick.track) {
     nextTrack = state.approvedQueue.splice(appPick.index, 1)[0];
   }
 
-  // 2. Cek pending (hanya lagu yang belum pernah diputar)
   if (!nextTrack) {
     const penPick = pickBestFromList(state.pending, state, false);
     if (penPick.track) {
@@ -300,15 +341,10 @@ async function skipCurrentTrack() {
     }
   }
 
-  // 3. Auto-DJ dengan algoritma scoring + filter anti-repeat
+  // Fallback instan dari searchCache jika antrean kosong
   if (!nextTrack && state.autoDJ) {
-    const pool = state.fallbackQueries.length ? state.fallbackQueries : DEFAULT_STATE.fallbackQueries;
-    // Acak urutan query agar variatif
-    const shuffledQueries = pool.slice().sort(() => Math.random() - 0.5);
-
-    for (const q of shuffledQueries) {
-      const candidates = await searchTracks(q);
-      const freshPick = pickBestFromList(candidates, state, false);
+    for (const entry of searchCache.values()) {
+      const freshPick = pickBestFromList(entry.items || [], state, false);
       if (freshPick.track) {
         nextTrack = freshPick.track;
         break;
@@ -319,18 +355,22 @@ async function skipCurrentTrack() {
   if (!nextTrack) {
     state.nowPlaying = null;
     saveState(state);
+    prefetchInBackground();
     return null;
   }
 
-  const resolvedTrack = await attachStreamUrl({
+  const cachedStream = nextTrack.url && streamCache.get(nextTrack.url) ? streamCache.get(nextTrack.url).streamUrl : '';
+  const track = {
     ...nextTrack,
+    streamUrl: nextTrack.streamUrl || cachedStream || '',
     startedAt: new Date().toISOString(),
-  });
+  };
 
-  state.nowPlaying = resolvedTrack;
-  markPlayed(state, resolvedTrack);
+  state.nowPlaying = track;
+  markPlayed(state, track);
   saveState(state);
-  return resolvedTrack;
+  prefetchInBackground();
+  return track;
 }
 
 function getSummary() {
@@ -357,7 +397,7 @@ function getSummary() {
 module.exports = {
   searchTracks,
   resolveAudioStreamUrl,
-  attachStreamUrl,
+  prefetchInBackground,
   addPendingRequest,
   voteRequest,
   deletePendingRequest,

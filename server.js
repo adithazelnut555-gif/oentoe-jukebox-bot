@@ -11,6 +11,7 @@ const {
   getSummary,
   resolveAudioStreamUrl,
   searchTracks,
+  prefetchInBackground,
 } = require('./jukebox');
 const { startWaBot } = require('./wa-bot');
 
@@ -40,9 +41,11 @@ async function advanceTrackSafe() {
   try {
     await skipCurrentTrack();
     broadcastRealtime();
+    prefetchInBackground(() => broadcastRealtime());
   } finally {
     isAdvancing = false;
     scheduleAutoAdvance();
+  prefetchInBackground(() => broadcastRealtime());
   }
 }
 
