@@ -323,7 +323,7 @@ async function buildAutoDJTrack(state, chatJid = null) {
 
   for (const q of queries.slice(0, 5)) {
     try {
-      const matches = await searchTracks(q, 12);
+      const matches = (typeof searchTracks === "function" ? await searchTracks(q, 12) : []);
       if (Array.isArray(matches) && matches.length) {
         gathered = gathered.concat(matches);
         const freshPool = shuffleArray(matches).filter((m) => !isTrackAlreadySeen(m, seenSet, currentSigs));
@@ -393,57 +393,62 @@ function triggerPrefetch(targetChat = null) {
 }
 
 async function prefetchNextTrack(state, targetChat = null) {
-  const sig = getNextQueueSignature(state);
-  if (sig === 'none') {
-    preloadedNext = null;
+  try {
+    const sig = getNextQueueSignature(state);
+    if (sig === 'none') {
+      preloadedNext = null;
+      return null;
+    }
+    if (preloadedNext && preloadedNext.sig === sig && preloadedNext.track) {
+      return preloadedNext.track;
+    }
+    if (preloadingPromise) {
+      return preloadingPromise;
+    }
+    if (typeof searchTracks !== 'function' || typeof prepareTrackForPlay !== 'function') {
+      return null;
+    }
+    preloadingPromise = (async () => {
+      try {
+        let track = null;
+        if (state.approvedQueue && state.approvedQueue.length > 0) {
+          const next = state.approvedQueue[0];
+          track = { ...next, startedAt: new Date().toISOString() };
+        } else if (state.pending && state.pending.length > 0) {
+          const first = state.pending[0];
+          const queryText = String(first.query || first.title || '').trim();
+          const matches = await searchTracks(queryText, 1);
+          const picked = matches[0] || {
+            id: first.requestId || Date.now().toString(),
+            title: queryText,
+            artist: 'Unknown',
+            durationSec: 180,
+            url: queryText,
+          };
+          track = await prepareTrackForPlay(picked, {
+            requestedBy: first.requesterName || 'Queue',
+            requestedByJid: targetChat || first.chatJid || null,
+            votes: Array.isArray(first.voters) ? first.voters.length : (first.votes || 0),
+            approvedBy: 'Queue',
+            isAutoDJ: false,
+          });
+        } else if (state.autoDJ && typeof buildAutoDJTrack === 'function') {
+          track = await buildAutoDJTrack(state, targetChat);
+        }
+        if (track) {
+          preloadedNext = { sig, track };
+        }
+        return track;
+      } catch {
+        return null;
+      } finally {
+        preloadingPromise = null;
+      }
+    })();
+    return preloadingPromise;
+  } catch {
     return null;
   }
-  if (preloadedNext && preloadedNext.sig === sig && preloadedNext.track) {
-    return preloadedNext.track;
-  }
-  if (preloadingPromise) {
-    return preloadingPromise;
-  }
-
-  preloadingPromise = (async () => {
-    try {
-      let track = null;
-      if (state.approvedQueue && state.approvedQueue.length > 0) {
-        const next = state.approvedQueue[0];
-        track = { ...next, startedAt: new Date().toISOString() };
-      } else if (state.pending && state.pending.length > 0) {
-        const first = state.pending[0];
-        const queryText = String(first.query || first.title || '').trim();
-        const matches = await searchTracks(queryText, 1);
-        const picked = matches[0] || {
-          id: first.requestId || Date.now().toString(),
-          title: queryText,
-          artist: 'Unknown',
-          durationSec: 180,
-          url: queryText,
-        };
-        track = await prepareTrackForPlay(picked, {
-          requestedBy: first.requesterName || 'Queue',
-          requestedByJid: targetChat || first.chatJid || null,
-          votes: Array.isArray(first.voters) ? first.voters.length : (first.votes || 0),
-          approvedBy: 'Queue',
-          isAutoDJ: false,
-        });
-      } else if (state.autoDJ) {
-        track = await buildAutoDJTrack(state, targetChat);
-      }
-      if (track) {
-        preloadedNext = { sig, track };
-      }
-      return track;
-    } catch {
-      return null;
-    } finally {
-      preloadingPromise = null;
-    }
-  })();
-
-  return preloadingPromise;
 }
 
   preloadingPromise = (async () => {
@@ -454,7 +459,7 @@ async function prefetchNextTrack(state, targetChat = null) {
         track = { ...next, startedAt: new Date().toISOString() };
       } else if (state.pending && state.pending.length > 0) {
         const reqItem = state.pending[0];
-        const matches = await searchTracks(reqItem.query, 1);
+        const matches = (typeof searchTracks === "function" ? await searchTracks(reqItem.query, 1) : []);
         const picked = matches[0] || {
           id: reqItem.requestId,
           title: reqItem.query,
@@ -515,7 +520,7 @@ async function skipCurrentTrack(chatJid = null) {
       };
       preloadedNext = null;
     } else {
-      const matches = await searchTracks(reqItem.query, 1);
+      const matches = (typeof searchTracks === "function" ? await searchTracks(reqItem.query, 1) : []);
       const picked = matches[0] || {
         id: reqItem.requestId,
         title: reqItem.query,
