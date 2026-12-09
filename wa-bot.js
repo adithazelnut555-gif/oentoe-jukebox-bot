@@ -1,28 +1,28 @@
-const {
-  default: makeWASocket,
-  useMultiFileAuthState,
-  DisconnectReason,
-  fetchLatestBaileysVersion,
-} = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
 const pino = require('pino');
-const qrcode = require('qrcode-terminal');
+const readline = require('readline');
 const path = require('path');
-const { addRequest, voteById, playManual, skipTrack, toggleAutoDJ, getSummary } = require('./jukebox');
-
-// Nomor yang mau ditautkan (format 628xxxx). Kalau diisi, pakai kode pairing, bukan QR.
-const PAIR_NUMBER = String(process.env.WA_NUMBER || '').replace(/\D/g, '');
+const {
+  addRequest,
+  voteById,
+  playManual,
+  skipTrack,
+  toggleAutoDJ,
+  getSummary,
+} = require('./jukebox');
 
 const AUTH_DIR = path.join(__dirname, 'auth_info_baileys');
+let pairingRequested = false;
 
-// Whitelist nomor lain (selain nomormu sendiri), pisahkan koma. Contoh:
-//   WA_ALLOW=6281234567890,6289876543210
-// Kosong = semua orang boleh. Pesan dari nomormu sendiri (fromMe) selalu boleh.
-const WA_ALLOW = String(process.env.WA_ALLOW || '')
-  .split(',')
-  .map((s) => s.replace(/\D/g, ''))
-  .filter(Boolean);
-
-let currentSock = null;
+function askPhone(question) {
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(question, (ans) => {
+      rl.close();
+      resolve(String(ans || '').replace(/\D/g, ''));
+    });
+  });
+}
 
 function extractText(msg) {
   const m = msg && msg.message;
@@ -36,162 +36,147 @@ function extractText(msg) {
   ).trim();
 }
 
-function allowed(msg) {
-  if (msg.key.fromMe) return true;
-  if (!WA_ALLOW.length) return true;
-  const who = String(msg.key.participant || msg.key.remoteJid || '').split('@')[0].split(':')[0];
-  return WA_ALLOW.includes(who);
-}
-
 function formatListText(sum) {
   const q = Array.isArray(sum.queue) ? sum.queue : [];
   if (!q.length) return 'Antrean kosong. Kirim *!req <judul lagu>* untuk menambah.';
-  const lines = q
-    .slice(0, 10)
-    .map((item, i) => `${i + 1}. *${item.title}* (vote: ${item.votes || 1}, oleh: ${item.requestedBy || 'Guest'})`);
+  const lines = q.slice(0, 10).map((item, i) => {
+    return `${i + 1}. *${item.title}* (vote: ${item.votes || 1}, oleh: ${item.requestedBy || 'Guest'})`;
+  });
   return `*Antrean Jukebox (${q.length})*\n` + lines.join('\n');
 }
 
-// skipFn: safeSkip dari server.js (anti skip ganda). Fallback ke skipTrack.
-async function startWaBot(onStateChange, skipFn) {
-  const doSkip = typeof skipFn === 'function' ? skipFn : skipTrack;
-  const changed = () => typeof onStateChange === 'function' && onStateChange();
-
+async function startWaBot(onStateChange, customSkip) {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const cfg = {
+  const runSkip = typeof customSkip === 'function' ? customSkip : skipTrack;
+
+  const sock = makeWASocket({
     auth: state,
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
-  };
-  // Versi WA Web terbaru: tanpa ini koneksi sering ditolak (kode 405)
-  try {
-    const { version } = await fetchLatestBaileysVersion();
-    if (version) cfg.version = version;
-  } catch (e) {
-    console.log('[WA BOT] Gagal ambil versi WA terbaru:', e.message);
-  }
-  console.log('[WA BOT] Menghubungkan...');
-  const sock = makeWASocket(cfg);
-  let pairingAsked = false;
-  currentSock = sock;
+    browser: ['Ubuntu', 'Chrome', '22.04.4'],
+  });
 
   sock.ev.on('creds.update', saveCreds);
 
-  sock.ev.on('connection.update', (update) => {
-    const { connection, lastDisconnect, qr } = update;
-    if (qr) {
-      if (PAIR_NUMBER) {
-        if (!pairingAsked) {
-          pairingAsked = true;
-          sock
-            .requestPairingCode(PAIR_NUMBER)
-            .then((code) => {
-              console.log('\n[WA BOT] KODE PAIRING: ' + String(code).match(/.{1,4}/g).join('-'));
-              console.log('Buka WhatsApp > Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon saja, lalu masukkan kode itu.\n');
-            })
-            .catch((e) => {
-              pairingAsked = false;
-              console.log('[WA BOT] Gagal minta kode pairing:', e.message);
-            });
+  if (!state.creds.registered && !pairingRequested) {
+    pairingRequested = true;
+    const envPhone = String(process.env.WA_PHONE || '').replace(/\D/g, '');
+    setTimeout(async () => {
+      try {
+        const phone = envPhone || await askPhone('[WA BOT] Masukkan nomor WA (format 628xxx): ');
+        if (!phone) {
+          console.log('[WA BOT] Nomor WA kosong. Set WA_PHONE=628xxx atau ketik nomornya.');
+          return;
         }
-      } else {
-        console.log('[WA BOT] Scan QR berikut untuk menghubungkan WhatsApp:');
-        qrcode.generate(qr, { small: true });
+        const rawCode = await sock.requestPairingCode(phone);
+        const code = String(rawCode || '').trim();
+        console.log('====================================');
+        console.log('[WA BOT] Kode Tautan WA:', code);
+        console.log('Buka WA di HP -> Perangkat Tertaut -> Tautkan dengan nomor telepon');
+        console.log('====================================');
+      } catch (err) {
+        console.error('[WA BOT] Gagal minta pairing code:', err.message);
       }
+    }, 1500);
+  }
+
+  sock.ev.on('connection.update', (update) => {
+    const { connection, lastDisconnect } = update;
+    if (connection === 'connecting') {
+      console.log('[WA BOT] Menghubungkan...');
     }
-    if (connection === 'open') console.log('[WA BOT] Terhubung ke WhatsApp!');
+    if (connection === 'open') {
+      pairingRequested = false;
+      console.log('[WA BOT] Terhubung ke WhatsApp!');
+    }
     if (connection === 'close') {
-      const code =
-        lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
-          ? lastDisconnect.error.output.statusCode
-          : null;
-      console.log('[WA BOT] Koneksi putus, kode:', code, code === DisconnectReason.loggedOut ? '(logout)' : '(coba lagi 3,5 detik)');
-      if (code !== DisconnectReason.loggedOut) {
-        // Matikan listener socket lama supaya perintah tidak diproses dobel
-        try {
-          sock.ev.removeAllListeners();
-        } catch {}
-        setTimeout(() => startWaBot(onStateChange, skipFn).catch(() => {}), 3500);
-      } else {
-        console.log('[WA BOT] Logout. Hapus folder auth_info_baileys lalu scan ulang.');
+      const code = lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
+        ? lastDisconnect.error.output.statusCode
+        : null;
+      const shouldReconnect = code !== DisconnectReason.loggedOut;
+      console.log(`[WA BOT] Koneksi putus, kode: ${code || 'unknown'}`);
+      if (shouldReconnect) {
+        setTimeout(() => startWaBot(onStateChange, runSkip).catch(() => {}), 3500);
       }
     }
   });
 
   sock.ev.on('messages.upsert', async ({ messages, type }) => {
-    if (type !== 'notify' && type !== 'append') return;
+    if (type !== 'notify') return;
     for (const msg of messages || []) {
-      if (!msg.message) continue;
+      if (!msg.message || msg.key.fromMe) continue;
       const jid = msg.key.remoteJid;
-      if (!jid || jid === 'status@broadcast') continue;
-
-      // Abaikan pesan lama (history sync / replay saat reconnect)
-      const ts = Number(msg.messageTimestamp || 0);
-      if (ts && Date.now() / 1000 - ts > 30) continue;
-
       const text = extractText(msg);
-      if (!text.startsWith('!')) continue; // balasan bot tidak diawali "!" jadi tidak loop
-      if (!allowed(msg)) continue;
+      if (!text.startsWith('!')) continue;
 
       const [rawCmd, ...rest] = text.slice(1).trim().split(/\s+/);
       const cmd = (rawCmd || '').toLowerCase();
-      const sender = msg.key.fromMe ? 'Aku' : msg.pushName || 'WA User';
-      const reply = (t) => sock.sendMessage(jid, { text: t });
+      const sender = msg.pushName || 'WA User';
 
       try {
         if (cmd === 'help' || cmd === 'menu') {
-          await reply(
-            '*Oentoe Jukebox Interaktif*\n' +
+          await sock.sendMessage(jid, {
+            text:
+              '*Oentoe Jukebox Interaktif*\n' +
               '• *!req <judul atau link>* — tambah lagu ke antrean\n' +
               '• *!list* — lihat daftar antrean aktif\n' +
               '• *!np* — cek lagu yang sedang diputar\n' +
               '• *!skip* — ganti cepat ke lagu berikutnya\n' +
               '• *!vote <nomor>* — tambah vote lagu di antrean\n' +
               '• *!play <nomor>* — putar manual lagu sesuai nomor\n' +
-              '• *!autodj* — nyalakan/matikan Auto-DJ'
-          );
+              '• *!autodj* — nyalakan/matikan Auto-DJ',
+          });
         } else if (cmd === 'req' || cmd === 'request') {
           const query = rest.join(' ').trim();
           if (!query) {
-            await reply('Contoh: *!req Komang Raim Laode*');
+            await sock.sendMessage(jid, { text: 'Contoh: *!req Komang Raim Laode*' });
             continue;
           }
-          await reply('Mencari...');
           const created = await addRequest({ title: query, requestedBy: sender });
-          changed();
-          await reply(`Ditambahkan ke antrean: *${created.title}*`);
+          if (typeof onStateChange === 'function') onStateChange();
+          await sock.sendMessage(jid, { text: `Ditambahkan ke antrean: *${created.title}*` });
         } else if (cmd === 'list' || cmd === 'q' || cmd === 'queue') {
-          await reply(formatListText(getSummary()));
+          await sock.sendMessage(jid, { text: formatListText(getSummary()) });
         } else if (cmd === 'np' || cmd === 'nowplaying') {
           const np = getSummary().nowPlaying;
-          await reply(np ? `Sedang diputar: *${np.title}*` : 'Belum ada lagu diputar.');
+          await sock.sendMessage(jid, {
+            text: np ? `Sedang diputar: *${np.title}*` : 'Belum ada lagu diputar.',
+          });
         } else if (cmd === 'skip' || cmd === 'next') {
-          const next = await doSkip();
-          changed();
-          await reply(next ? `Ganti ke: *${next.title}*` : 'Antrean kosong.');
-        } else if (cmd === 'vote' || cmd === 'play') {
+          const next = await runSkip();
+          if (typeof onStateChange === 'function') onStateChange();
+          await sock.sendMessage(jid, {
+            text: next ? `Ganti ke: *${next.title}*` : 'Antrean kosong.',
+          });
+        } else if (cmd === 'vote') {
           const num = Number(rest[0]) - 1;
-          const item = num >= 0 ? getSummary().queue[num] : null;
+          const sum = getSummary();
+          const item = num >= 0 && sum.queue[num] ? sum.queue[num] : null;
           if (!item) {
-            await reply('Nomor antrean tidak ditemukan. Cek *!list*.');
+            await sock.sendMessage(jid, { text: 'Nomor antrean tidak ditemukan. Cek *!list*.' });
             continue;
           }
-          if (cmd === 'vote') {
-            const voted = voteById(item.id);
-            changed();
-            await reply(`Vote +1 untuk *${voted.title}* (total: ${voted.votes})`);
-          } else {
-            const played = await playManual(item.id);
-            changed();
-            await reply(played ? `Memutar manual: *${played.title}*` : 'Gagal memutar.');
+          const voted = voteById(item.id);
+          if (typeof onStateChange === 'function') onStateChange();
+          await sock.sendMessage(jid, { text: `Vote +1 untuk *${voted.title}* (total: ${voted.votes})` });
+        } else if (cmd === 'play') {
+          const num = Number(rest[0]) - 1;
+          const sum = getSummary();
+          const item = num >= 0 && sum.queue[num] ? sum.queue[num] : null;
+          if (!item) {
+            await sock.sendMessage(jid, { text: 'Nomor antrean tidak ditemukan. Cek *!list*.' });
+            continue;
           }
+          const played = await playManual(item.id);
+          if (typeof onStateChange === 'function') onStateChange();
+          await sock.sendMessage(jid, { text: `Memutar manual: *${played.title}*` });
         } else if (cmd === 'autodj') {
           const active = toggleAutoDJ();
-          changed();
-          await reply(`Auto-DJ: *${active ? 'ON' : 'OFF'}*`);
+          if (typeof onStateChange === 'function') onStateChange();
+          await sock.sendMessage(jid, { text: `Auto-DJ: *${active ? 'ON' : 'OFF'}*` });
         }
       } catch (err) {
-        await reply(`Error: ${err.message}`).catch(() => {});
+        await sock.sendMessage(jid, { text: `Error: ${err.message}` });
       }
     }
   });
