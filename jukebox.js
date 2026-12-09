@@ -576,7 +576,6 @@ function addFallbackQuery(query) {
   saveState(state);
   return clean;
 }
-
 function getSummary() {
   const state = loadState();
   return {
@@ -584,7 +583,7 @@ function getSummary() {
     pendingCount: Array.isArray(state.pending) ? state.pending.length : 0,
     approvedQueueCount: Array.isArray(state.approvedQueue) ? state.approvedQueue.length : 0,
     rejectedCount: Array.isArray(state.rejected) ? state.rejected.length : 0,
-    autoDJ: typeof state.autoDJ === "boolean" ? state.autoDJ : true,
+    autoDJ: typeof state.autoDJ === 'boolean' ? state.autoDJ : true,
     fallbackCount: Array.isArray(state.fallbackQueries) ? state.fallbackQueries.length : 0,
     pending: state.pending || [],
     approvedQueue: state.approvedQueue || [],
