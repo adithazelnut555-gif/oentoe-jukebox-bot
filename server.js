@@ -1,3 +1,11 @@
+// Error dari library WA (mis. 500 saat retry pesan) tidak boleh mematikan server
+process.on('unhandledRejection', (err) => {
+  console.error('[unhandledRejection]', err && err.message ? err.message : err);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException]', err && err.message ? err.message : err);
+});
+
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
