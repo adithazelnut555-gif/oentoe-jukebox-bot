@@ -10,6 +10,7 @@ const {
   getSummary,
   resolveAudioStreamUrl,
 } = require('./jukebox');
+const { startWaBot } = require('./wa-bot');
 
 const PORT = Number(process.env.PORT || 3000);
 const HOST_PIN = String(process.env.HOST_PIN || 'oentoe123');
@@ -231,4 +232,10 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Oentoe Jukebox Realtime Host aktif di http://0.0.0.0:${PORT}`);
   scheduleAutoAdvance();
+  if (typeof startWaBot === 'function') {
+    startWaBot(() => {
+      broadcastRealtime();
+      scheduleAutoAdvance();
+    }).catch((err) => console.error('[WA BOT INIT]', err.message));
+  }
 });
