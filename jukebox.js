@@ -580,15 +580,15 @@ function addFallbackQuery(query) {
 function getSummary() {
   const state = loadState();
   return {
-    nowPlaying: state.nowPlaying,
-    pendingCount: state.pending.length,
-    approvedQueueCount: state.approvedQueue.length,
-    rejectedCount: state.rejected.length,
-    autoDJ: state.autoDJ,
-    fallbackCount: state.fallbackQueries.length,
-    pending: state.pending,
-    approvedQueue: state.approvedQueue,
-    rejected: state.rejected,
+    nowPlaying: state.nowPlaying || null,
+    pendingCount: Array.isArray(state.pending) ? state.pending.length : 0,
+    approvedQueueCount: Array.isArray(state.approvedQueue) ? state.approvedQueue.length : 0,
+    rejectedCount: Array.isArray(state.rejected) ? state.rejected.length : 0,
+    autoDJ: typeof state.autoDJ === "boolean" ? state.autoDJ : true,
+    fallbackCount: Array.isArray(state.fallbackQueries) ? state.fallbackQueries.length : 0,
+    pending: state.pending || [],
+    approvedQueue: state.approvedQueue || [],
+    rejected: state.rejected || [],
     updatedAt: new Date().toISOString(),
   };
 }
