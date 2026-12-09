@@ -1,3 +1,5 @@
+/* SAFE_SEARCHTRACKS_GUARD */
+if (typeof searchTracks === "undefined") { var searchTracks = async () => []; }
 const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
