@@ -1,4 +1,9 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const {
+  default: makeWASocket,
+  useMultiFileAuthState,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+} = require('@whiskeysockets/baileys');
 const pino = require('pino');
 const qrcode = require('qrcode-terminal');
 const path = require('path');
@@ -50,11 +55,20 @@ async function startWaBot(onStateChange, skipFn) {
   const changed = () => typeof onStateChange === 'function' && onStateChange();
 
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
-  const sock = makeWASocket({
+  const cfg = {
     auth: state,
     logger: pino({ level: 'silent' }),
     printQRInTerminal: false,
-  });
+  };
+  // Versi WA Web terbaru: tanpa ini koneksi sering ditolak (kode 405)
+  try {
+    const { version } = await fetchLatestBaileysVersion();
+    if (version) cfg.version = version;
+  } catch (e) {
+    console.log('[WA BOT] Gagal ambil versi WA terbaru:', e.message);
+  }
+  console.log('[WA BOT] Menghubungkan...');
+  const sock = makeWASocket(cfg);
   currentSock = sock;
 
   sock.ev.on('creds.update', saveCreds);
@@ -71,6 +85,7 @@ async function startWaBot(onStateChange, skipFn) {
         lastDisconnect && lastDisconnect.error && lastDisconnect.error.output
           ? lastDisconnect.error.output.statusCode
           : null;
+      console.log('[WA BOT] Koneksi putus, kode:', code, code === DisconnectReason.loggedOut ? '(logout)' : '(coba lagi 3,5 detik)');
       if (code !== DisconnectReason.loggedOut) {
         // Matikan listener socket lama supaya perintah tidak diproses dobel
         try {
