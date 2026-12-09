@@ -3,9 +3,10 @@ const pino = require('pino');
 const qrcode = require('qrcode-terminal');
 const path = require('path');
 const {
-  addPendingRequest,
-  searchTracks,
-  skipCurrentTrack,
+  addRequest,
+  voteById,
+  playManual,
+  skipTrack,
   toggleAutoDJ,
   getSummary,
 } = require('./jukebox');
@@ -22,6 +23,15 @@ function extractText(msg) {
     (m.videoMessage && m.videoMessage.caption) ||
     ''
   ).trim();
+}
+
+function formatListText(sum) {
+  const q = Array.isArray(sum.queue) ? sum.queue : [];
+  if (!q.length) return 'Antrean kosong. Kirim *!req <judul lagu>* untuk menambah.';
+  const lines = q.slice(0, 10).map((item, i) => {
+    return `${i + 1}. *${item.title}* (vote: ${item.votes || 1}, oleh: ${item.requestedBy || 'Guest'})`;
+  });
+  return `*Antrean Jukebox (${q.length})*\n` + lines.join('\n');
 }
 
 async function startWaBot(onStateChange) {
@@ -50,7 +60,7 @@ async function startWaBot(onStateChange) {
         : null;
       const shouldReconnect = code !== DisconnectReason.loggedOut;
       if (shouldReconnect) {
-        setTimeout(() => startWaBot(onStateChange).catch(() => {}), 4000);
+        setTimeout(() => startWaBot(onStateChange).catch(() => {}), 3500);
       }
     }
   });
@@ -60,74 +70,77 @@ async function startWaBot(onStateChange) {
     for (const msg of messages || []) {
       if (!msg.message || msg.key.fromMe) continue;
       const jid = msg.key.remoteJid;
-      const body = extractText(msg);
-      if (!body.startsWith('.')) continue;
+      const text = extractText(msg);
+      if (!text.startsWith('!')) continue;
 
-      const [rawCmd, ...rest] = body.slice(1).trim().split(/\s+/);
+      const [rawCmd, ...rest] = text.slice(1).trim().split(/\s+/);
       const cmd = (rawCmd || '').toLowerCase();
-      const senderName = msg.pushName || 'WA User';
+      const sender = msg.pushName || 'WA User';
 
       try {
-        if (cmd === 'menu' || cmd === 'help') {
+        if (cmd === 'help' || cmd === 'menu') {
           await sock.sendMessage(jid, {
             text:
-              '*Oentoe Jukebox WA Bot*\n' +
-              '• .req <judul lagu> — cari & masukkan ke antrean\n' +
-              '• .req <judul> | <url_yt> — masukkan dengan link langsung\n' +
-              '• .skip — lewati lagu aktif (maks 1–2 detik)\n' +
-              '• .autodj — nyalakan/matikan Auto-DJ\n' +
-              '• .np — cek lagu yang sedang diputar',
+              '*Oentoe Jukebox Interaktif*\n' +
+              '• *!req <judul atau link>* — tambah lagu ke antrean\n' +
+              '• *!list* — lihat daftar antrean aktif\n' +
+              '• *!np* — cek lagu yang sedang diputar\n' +
+              '• *!skip* — ganti cepat ke lagu berikutnya\n' +
+              '• *!vote <nomor>* — tambah vote lagu di antrean\n' +
+              '• *!play <nomor>* — putar manual lagu sesuai nomor\n' +
+              '• *!autodj* — nyalakan/matikan Auto-DJ',
           });
         } else if (cmd === 'req' || cmd === 'request') {
-          const joined = rest.join(' ').trim();
-          if (!joined) {
-            await sock.sendMessage(jid, { text: 'Contoh: *.req Komang Raim Laode* atau *.req Judul | https://youtu.be/...*' });
+          const query = rest.join(' ').trim();
+          if (!query) {
+            await sock.sendMessage(jid, { text: 'Contoh: *!req Komang Raim Laode*' });
             continue;
           }
-
-          const [titlePart, urlPart] = joined.split('|').map((s) => (s || '').trim());
-          const urlMatch = (urlPart || joined).match(/https?:\/\/\S+/i);
-          let url = urlMatch ? urlMatch[0] : '';
-          let title = (titlePart || joined.replace(url, '')).trim();
-          let duration = 0;
-          let id = '';
-
-          if (!url && title) {
-            const found = await searchTracks(title);
-            if (found.length > 0) {
-              url = found[0].url || '';
-              title = found[0].title || title;
-              duration = Number(found[0].duration || 0);
-              id = found[0].id || '';
-            }
-          }
-
-          addPendingRequest({ id, title: title || 'Request WA', url, duration, requestedBy: senderName });
+          const created = await addRequest({ title: query, requestedBy: sender });
           if (typeof onStateChange === 'function') onStateChange();
-          await sock.sendMessage(jid, {
-            text: url
-              ? `Masuk antrean: *${title || 'Request WA'}*`
-              : `Masuk antrean (judul): *${title || 'Request WA'}*`,
-          });
-        } else if (cmd === 'skip' || cmd === 'next') {
-          const next = await skipCurrentTrack();
-          if (typeof onStateChange === 'function') onStateChange();
-          await sock.sendMessage(jid, {
-            text: next ? `Sekarang memutar: *${next.title}*` : 'Antrean kosong.',
-          });
-        } else if (cmd === 'autodj') {
-          const mode = toggleAutoDJ();
-          if (typeof onStateChange === 'function') onStateChange();
-          await sock.sendMessage(jid, { text: `Auto-DJ sekarang: *${mode ? 'ON' : 'OFF'}*` });
+          await sock.sendMessage(jid, { text: `Ditambahkan ke antrean: *${created.title}*` });
+        } else if (cmd === 'list' || cmd === 'q' || cmd === 'queue') {
+          await sock.sendMessage(jid, { text: formatListText(getSummary()) });
         } else if (cmd === 'np' || cmd === 'nowplaying') {
-          const sum = getSummary();
-          const np = sum.nowPlaying;
+          const np = getSummary().nowPlaying;
           await sock.sendMessage(jid, {
             text: np ? `Sedang diputar: *${np.title}*` : 'Belum ada lagu diputar.',
           });
+        } else if (cmd === 'skip' || cmd === 'next') {
+          const next = await skipTrack();
+          if (typeof onStateChange === 'function') onStateChange();
+          await sock.sendMessage(jid, {
+            text: next ? `Ganti ke: *${next.title}*` : 'Antrean kosong.',
+          });
+        } else if (cmd === 'vote') {
+          const num = Number(rest[0]) - 1;
+          const sum = getSummary();
+          const item = num >= 0 && sum.queue[num] ? sum.queue[num] : null;
+          if (!item) {
+            await sock.sendMessage(jid, { text: 'Nomor antrean tidak ditemukan. Cek *!list*.' });
+            continue;
+          }
+          const voted = voteById(item.id);
+          if (typeof onStateChange === 'function') onStateChange();
+          await sock.sendMessage(jid, { text: `Vote +1 untuk *${voted.title}* (total: ${voted.votes})` });
+        } else if (cmd === 'play') {
+          const num = Number(rest[0]) - 1;
+          const sum = getSummary();
+          const item = num >= 0 && sum.queue[num] ? sum.queue[num] : null;
+          if (!item) {
+            await sock.sendMessage(jid, { text: 'Nomor antrean tidak ditemukan. Cek *!list*.' });
+            continue;
+          }
+          const played = await playManual(item.id);
+          if (typeof onStateChange === 'function') onStateChange();
+          await sock.sendMessage(jid, { text: `Memutar manual: *${played.title}*` });
+        } else if (cmd === 'autodj') {
+          const active = toggleAutoDJ();
+          if (typeof onStateChange === 'function') onStateChange();
+          await sock.sendMessage(jid, { text: `Auto-DJ: *${active ? 'ON' : 'OFF'}*` });
         }
       } catch (err) {
-        await sock.sendMessage(jid, { text: `Gagal memproses perintah: ${err.message}` });
+        await sock.sendMessage(jid, { text: `Error: ${err.message}` });
       }
     }
   });

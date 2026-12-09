@@ -3,16 +3,18 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Oentoe Jukebox Realtime</title>
+  <title>Oentoe Jukebox</title>
   <style>
     :root {
-      --bg: #0f1117;
-      --card: #181c26;
-      --ink: #eef2ff;
-      --muted: #9aa4bf;
+      --bg: #0e1117;
+      --panel: #161b26;
+      --panel2: #1e2534;
+      --ink: #f1f5f9;
+      --muted: #94a3b8;
       --accent: #38bdf8;
-      --accent2: #22c55e;
-      --border: #272e3f;
+      --ok: #22c55e;
+      --warn: #ef4444;
+      --line: #283247;
     }
     * { box-sizing: border-box; }
     body {
@@ -22,262 +24,269 @@
       color: var(--ink);
       padding: 16px;
     }
-    .wrap { max-width: 780px; margin: 0 auto; display: grid; gap: 14px; }
+    .app { max-width: 820px; margin: 0 auto; display: grid; gap: 14px; }
     .card {
-      background: var(--card);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 14px;
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 16px;
     }
-    h1 { margin: 0 0 6px; font-size: 20px; }
-    .muted { color: var(--muted); font-size: 13px; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+    .top { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; }
+    h1 { margin: 0; font-size: 20px; }
+    .pill {
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--panel2);
+      color: var(--accent);
+      border: 1px solid var(--line);
+    }
+    .title { margin-top: 12px; font-size: 18px; font-weight: 700; }
+    .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
+    audio { width: 100%; margin-top: 12px; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
     input, button {
-      border-radius: 8px;
-      border: 1px solid var(--border);
+      border-radius: 9px;
+      border: 1px solid var(--line);
       padding: 9px 12px;
       font-size: 14px;
     }
-    input {
-      background: #10131b;
-      color: var(--ink);
-      flex: 1;
-      min-width: 150px;
-    }
-    button {
-      background: #232a3b;
-      color: var(--ink);
-      cursor: pointer;
-      font-weight: 600;
-    }
-    button.primary { background: var(--accent); color: #061018; border: none; }
-    button.ok { background: var(--accent2); color: #051309; border: none; }
-    audio { width: 100%; margin-top: 10px; }
-    ul { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
+    input { background: #0d1016; color: var(--ink); flex: 1; min-width: 150px; }
+    button { background: var(--panel2); color: var(--ink); cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); color: #051018; border: none; }
+    button.ok { background: var(--ok); color: #051309; border: none; }
+    button.danger { background: var(--warn); color: #fff; border: none; }
+    ul { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
     li {
-      background: #121620;
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 9px 11px;
+      background: #10141d;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px 12px;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
+      flex-wrap: wrap;
     }
-    .actions { display: flex; gap: 6px; }
-    .badge { font-size: 12px; color: var(--accent); }
+    .btns { display: flex; gap: 6px; flex-wrap: wrap; }
+    .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
   </style>
 </head>
 <body>
-  <div class="wrap">
+  <div class="app">
     <div class="card">
-      <h1>Oentoe Jukebox Realtime</h1>
-      <div id="status-line" class="muted">Menghubungkan ke stream realtime...</div>
-      <div id="np-title" style="margin-top:10px;font-size:17px;font-weight:700;">Belum ada lagu diputar</div>
-      <div id="np-meta" class="muted">Algoritma Anti-Repeat aktif • Transisi cepat 1–2 detik</div>
+      <div class="top">
+        <h1>Oentoe Jukebox</h1>
+        <span id="conn-pill" class="pill">Realtime: ...</span>
+      </div>
+      <div id="np-title" class="title">Menyiapkan lagu...</div>
+      <div id="np-sub" class="sub">Anti-repeat aktif • WA: !req, !list, !skip, !np, !vote, !play, !autodj</div>
       <audio id="player" controls preload="auto"></audio>
-      <div class="row">
-        <button id="btn-skip" class="primary">Next / Ganti Cepat</button>
+      <div class="controls">
+        <button id="btn-skip" class="primary">Next / Skip</button>
         <button id="btn-autodj">Auto-DJ: ...</button>
-        <button id="btn-sync">Sync</button>
-        <input id="pin-input" type="password" placeholder="Host PIN (default: oentoe123)" style="max-width:210px;" />
+        <button id="btn-clear-hist">Reset Riwayat</button>
+        <input id="pin-input" type="password" value="oentoe123" placeholder="Host PIN" style="max-width:150px;" />
       </div>
     </div>
 
     <div class="card">
-      <div style="font-weight:700;">Request Lagu / Link YouTube</div>
-      <form id="req-form" class="row">
-        <input id="req-title" type="text" placeholder="Judul lagu" required />
-        <input id="req-url" type="url" placeholder="https://www.youtube.com/watch?v=..." required />
+      <strong>Request Lagu Baru</strong>
+      <form id="req-form" class="controls">
+        <input id="req-query" type="text" placeholder="Ketik judul lagu atau link YouTube..." required />
         <input id="req-by" type="text" placeholder="Nama (opsional)" style="max-width:150px;" />
-        <button type="submit" class="ok">Kirim</button>
+        <button type="submit" class="ok">Tambah</button>
       </form>
-      <ul id="pending-list"></ul>
+      <ul id="queue-list"></ul>
+      <div id="stats-hint" class="hint"></div>
     </div>
   </div>
 
   <script>
     const player = document.getElementById('player');
-    const statusLine = document.getElementById('status-line');
+    const connPill = document.getElementById('conn-pill');
     const npTitle = document.getElementById('np-title');
-    const npMeta = document.getElementById('np-meta');
-    const pendingList = document.getElementById('pending-list');
+    const npSub = document.getElementById('np-sub');
+    const queueList = document.getElementById('queue-list');
+    const statsHint = document.getElementById('stats-hint');
     const btnSkip = document.getElementById('btn-skip');
     const btnAutoDJ = document.getElementById('btn-autodj');
-    const btnSync = document.getElementById('btn-sync');
+    const btnClearHist = document.getElementById('btn-clear-hist');
     const pinInput = document.getElementById('pin-input');
 
-    let currentTrackKey = '';
-    let switchTimer = null;
-    let isSwitching = false;
+    let currentKey = '';
+    let skipping = false;
 
-    function getPin() {
+    function pin() {
       return (pinInput.value || 'oentoe123').trim();
     }
 
-    function fastSwitchAudio(audioSrc) {
-      if (switchTimer) clearTimeout(switchTimer);
-      player.pause();
-      player.removeAttribute('src');
-      player.load();
-
-      // Jeda singkat 1.2 detik agar transisi mulus tanpa menggantung
-      player.src = audioSrc;
-      player.load();
-      player.play().catch(() => {});
-    }
-
-    async function triggerFastNext() {
-      if (isSwitching) return;
-      isSwitching = true;
-      btnSkip.disabled = true;
-      try {
-        await fetch('/api/skip', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-host-pin': getPin() },
-          body: JSON.stringify({ pin: getPin() }),
-        });
-        await syncNow();
-      } finally {
-        isSwitching = false;
-        btnSkip.disabled = false;
-      }
-    }
-
-    // Jika audio selesai atau error/macet, otomatis ganti dalam ~1.5 detik
-    player.addEventListener('ended', () => {
-      setTimeout(() => { triggerFastNext(); }, 1200);
-    });
-    player.addEventListener('error', () => {
-      setTimeout(() => { triggerFastNext(); }, 1200);
-    });
-
-    function renderState(sum) {
-      if (!sum) return;
-      btnAutoDJ.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
-
-      const np = sum.nowPlaying;
-      if (np) {
-        npTitle.textContent = np.title || 'Tanpa Judul';
-        const streamOk = Boolean(np.streamUrl);
-        npMeta.textContent =
-          (np.requestedBy ? 'Req: ' + np.requestedBy + ' • ' : '') +
-          'Riwayat terputar: ' + Number(sum.playedCount || 0) + ' • ' +
-          (streamOk ? 'Stream siap (/api/audio)' : 'Menyiapkan stream...');
-
-        const trackKey = String(np.id || np.url || np.title || '') + '|' + String(np.startedAt || '');
-        if (streamOk && trackKey !== currentTrackKey) {
-          currentTrackKey = trackKey;
-          const audioSrc = '/api/audio?t=' + encodeURIComponent(trackKey);
-          fastSwitchAudio(audioSrc);
-        }
-      } else {
-        currentTrackKey = '';
-        npTitle.textContent = 'Belum ada lagu diputar';
-        npMeta.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF') + ' • Riwayat terputar: ' + Number(sum.playedCount || 0);
-        player.removeAttribute('src');
-      }
-
-      const items = Array.isArray(sum.pending) ? sum.pending : [];
-      pendingList.innerHTML = '';
-      if (!items.length) {
-        const li = document.createElement('li');
-        li.innerHTML = '<span class="muted">Antrean kosong (Auto-DJ anti-repeat aktif)</span>';
-        pendingList.appendChild(li);
-      } else {
-        for (const item of items) {
-          const li = document.createElement('li');
-          const left = document.createElement('div');
-          left.innerHTML = '<div><strong>' + escapeHtml(item.title) + '</strong></div><div class="muted">' + escapeHtml(item.requestedBy || 'Guest') + ' • <span class="badge">Vote ' + Number(item.votes || 0) + '</span></div>';
-
-          const actions = document.createElement('div');
-          actions.className = 'actions';
-
-          const manualBtn = document.createElement('button');
-          manualBtn.className = 'ok';
-          manualBtn.textContent = 'Setel Manual';
-          manualBtn.onclick = async () => {
-            await fetch('/api/play-manual', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-host-pin': getPin() },
-              body: JSON.stringify({ id: item.id, pin: getPin() }),
-            });
-            await syncNow();
-          };
-
-          const voteBtn = document.createElement('button');
-          voteBtn.textContent = '+1 Vote';
-          voteBtn.onclick = async () => {
-            await fetch('/api/vote', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: item.id }),
-            });
-          };
-
-          actions.appendChild(manualBtn);
-          actions.appendChild(voteBtn);
-          li.appendChild(left);
-          li.appendChild(actions);
-          pendingList.appendChild(li);
-        }
-      }
-    }
-
-    function escapeHtml(str) {
-      return String(str || '').replace(/[&<>"']/g, (m) => ({
+    function esc(s) {
+      return String(s || '').replace(/[&<>"']/g, (m) => ({
         '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
       }[m]));
     }
 
-    async function syncNow() {
-      const res = await fetch('/api/status');
-      if (res.ok) {
-        const data = await res.json();
-        renderState(data);
+    async function nextSong() {
+      if (skipping) return;
+      skipping = true;
+      btnSkip.disabled = true;
+      try {
+        await fetch('/api/skip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-host-pin': pin() },
+          body: JSON.stringify({ pin: pin() }),
+        });
+        await refresh();
+      } finally {
+        skipping = false;
+        btnSkip.disabled = false;
       }
     }
 
-    btnSync.onclick = syncNow;
-    btnSkip.onclick = triggerFastNext;
+    player.addEventListener('ended', () => {
+      setTimeout(() => nextSong(), 900);
+    });
+
+    player.addEventListener('error', () => {
+      if (player.getAttribute('src')) {
+        setTimeout(() => nextSong(), 1200);
+      }
+    });
+
+    function render(sum) {
+      if (!sum) return;
+      btnAutoDJ.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
+      statsHint.textContent = `Antrean: ${sum.queueCount || 0} • Sudah diputar (anti-repeat): ${sum.playedCount || 0}`;
+
+      const np = sum.nowPlaying;
+      if (np) {
+        npTitle.textContent = np.title || 'Tanpa Judul';
+        npSub.textContent =
+          (np.requestedBy ? 'Oleh: ' + np.requestedBy + ' • ' : '') +
+          (np.streamUrl ? 'Stream aktif (/api/audio)' : 'Menyiapkan stream audio...');
+
+        const key = String(np.id || np.url || np.title || '') + '|' + String(np.startedAt || '');
+        if (key !== currentKey) {
+          currentKey = key;
+          player.src = '/api/audio?t=' + encodeURIComponent(key);
+          player.load();
+          player.play().catch(() => {});
+        }
+      } else {
+        currentKey = '';
+        npTitle.textContent = 'Belum ada lagu diputar';
+        npSub.textContent = 'Klik Next / Skip atau kirim !req di WhatsApp';
+        player.removeAttribute('src');
+      }
+
+      const items = Array.isArray(sum.queue) ? sum.queue : [];
+      queueList.innerHTML = '';
+      if (!items.length) {
+        const li = document.createElement('li');
+        li.innerHTML = '<span class="sub">Antrean kosong</span>';
+        queueList.appendChild(li);
+        return;
+      }
+
+      items.forEach((item, idx) => {
+        const li = document.createElement('li');
+        const info = document.createElement('div');
+        info.innerHTML = `<strong>${idx + 1}. ${esc(item.title)}</strong><div class="sub">Vote: ${item.votes || 1} • Oleh: ${esc(item.requestedBy || 'Guest')}</div>`;
+
+        const btns = document.createElement('div');
+        btns.className = 'btns';
+
+        const playBtn = document.createElement('button');
+        playBtn.className = 'ok';
+        playBtn.textContent = 'Setel';
+        playBtn.onclick = async () => {
+          await fetch('/api/play-manual', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-host-pin': pin() },
+            body: JSON.stringify({ id: item.id, pin: pin() }),
+          });
+          await refresh();
+        };
+
+        const voteBtn = document.createElement('button');
+        voteBtn.textContent = '+Vote';
+        voteBtn.onclick = async () => {
+          await fetch('/api/vote', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: item.id }),
+          });
+          await refresh();
+        };
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'danger';
+        delBtn.textContent = 'Hapus';
+        delBtn.onclick = async () => {
+          await fetch('/api/queue/' + encodeURIComponent(item.id), {
+            method: 'DELETE',
+            headers: { 'x-host-pin': pin() },
+          });
+          await refresh();
+        };
+
+        btns.appendChild(playBtn);
+        btns.appendChild(voteBtn);
+        btns.appendChild(delBtn);
+        li.appendChild(info);
+        li.appendChild(btns);
+        queueList.appendChild(li);
+      });
+    }
+
+    async function refresh() {
+      const r = await fetch('/api/status');
+      if (r.ok) render(await r.json());
+    }
+
+    btnSkip.onclick = nextSong;
 
     btnAutoDJ.onclick = async () => {
       await fetch('/api/autodj', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-host-pin': getPin() },
-        body: JSON.stringify({ pin: getPin() }),
+        headers: { 'Content-Type': 'application/json', 'x-host-pin': pin() },
+        body: JSON.stringify({ pin: pin() }),
       });
-      await syncNow();
+      await refresh();
+    };
+
+    btnClearHist.onclick = async () => {
+      await fetch('/api/clear-history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-host-pin': pin() },
+        body: JSON.stringify({ pin: pin() }),
+      });
+      await refresh();
     };
 
     document.getElementById('req-form').onsubmit = async (e) => {
       e.preventDefault();
-      const title = document.getElementById('req-title').value.trim();
-      const url = document.getElementById('req-url').value.trim();
+      const title = document.getElementById('req-query').value.trim();
       const requestedBy = document.getElementById('req-by').value.trim();
-      const res = await fetch('/api/request', {
+      if (!title) return;
+      await fetch('/api/request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, url, requestedBy }),
+        body: JSON.stringify({ title, requestedBy }),
       });
-      if (res.ok) {
-        e.target.reset();
-        await syncNow();
-      }
+      e.target.reset();
+      await refresh();
     };
 
     const es = new EventSource('/api/stream');
-    es.onopen = () => { statusLine.textContent = 'Terhubung realtime • Respon instan • Ganti 1–2 detik'; };
+    es.onopen = () => { connPill.textContent = 'Realtime: Terhubung'; };
     es.onmessage = (ev) => {
-      try {
-        renderState(JSON.parse(ev.data));
-      } catch {}
+      try { render(JSON.parse(ev.data)); } catch {}
     };
-    es.onerror = () => {
-      statusLine.textContent = 'Koneksi SSE terputus, mencoba ulang...';
-    };
+    es.onerror = () => { connPill.textContent = 'Realtime: Reconnect...'; };
 
-    syncNow();
+    refresh();
   </script>
 </body>
 </html>

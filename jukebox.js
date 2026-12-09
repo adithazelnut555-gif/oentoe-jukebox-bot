@@ -6,22 +6,20 @@ const DATA_FILE = path.join(__dirname, 'queue.json');
 
 const DEFAULT_STATE = {
   nowPlaying: null,
-  pending: [],
-  approvedQueue: [],
-  rejected: [],
+  queue: [],
   playedHistory: [],
   autoDJ: true,
   fallbackQueries: [
-    'lofi hip hop radio beats to relax study to',
-    'acoustic chill guitar instrumental mix',
+    'lofi hip hop chill beats mix',
+    'acoustic guitar instrumental relax',
     'city pop chill instrumental',
-    'indie pop relax playlist',
+    'indie chill vibes playlist',
   ],
 };
 
 const streamCache = new Map();
 const searchCache = new Map();
-let prefetchBusy = false;
+let bgBusy = false;
 
 function normalizeKey(track) {
   if (!track) return '';
@@ -39,11 +37,23 @@ function loadState() {
       return init;
     }
     const raw = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    const mergedQueue = [
+      ...(Array.isArray(raw.queue) ? raw.queue : []),
+      ...(Array.isArray(raw.approvedQueue) ? raw.approvedQueue : []),
+      ...(Array.isArray(raw.pending) ? raw.pending : []),
+    ];
+
+    const seen = new Set();
+    const dedupedQueue = mergedQueue.filter((item) => {
+      const k = normalizeKey(item) || String(item.id || Math.random());
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+
     return {
       nowPlaying: raw.nowPlaying || null,
-      pending: Array.isArray(raw.pending) ? raw.pending : [],
-      approvedQueue: Array.isArray(raw.approvedQueue) ? raw.approvedQueue : [],
-      rejected: Array.isArray(raw.rejected) ? raw.rejected : [],
+      queue: dedupedQueue,
       playedHistory: Array.isArray(raw.playedHistory) ? raw.playedHistory : [],
       autoDJ: typeof raw.autoDJ === 'boolean' ? raw.autoDJ : true,
       fallbackQueries:
@@ -60,6 +70,17 @@ function saveState(state) {
   try {
     fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2), 'utf8');
   } catch {}
+}
+
+function historyIndex(state, track) {
+  const key = normalizeKey(track);
+  if (!key) return -1;
+  const hist = Array.isArray(state.playedHistory) ? state.playedHistory : [];
+  return hist.findIndex((h) => h.key === key);
+}
+
+function wasAlreadyPlayed(state, track) {
+  return historyIndex(state, track) !== -1;
 }
 
 function markPlayed(state, track) {
@@ -79,18 +100,7 @@ function markPlayed(state, track) {
   }
 }
 
-function historyIndex(state, track) {
-  const key = normalizeKey(track);
-  if (!key) return -1;
-  const hist = Array.isArray(state.playedHistory) ? state.playedHistory : [];
-  return hist.findIndex((h) => h.key === key);
-}
-
-function wasAlreadyPlayed(state, track) {
-  return historyIndex(state, track) !== -1;
-}
-
-function runCmd(bin, args, timeoutMs = 4500) {
+function runCmd(bin, args, timeoutMs = 3500) {
   return new Promise((resolve, reject) => {
     execFile(bin, args, { timeout: timeoutMs, maxBuffer: 1024 * 1024 * 6 }, (err, stdout, stderr) => {
       if (err) {
@@ -105,7 +115,7 @@ function runCmd(bin, args, timeoutMs = 4500) {
 async function resolveAudioStreamUrl(url) {
   if (!url || !/^https?:\/\//i.test(url)) return '';
   const cached = streamCache.get(url);
-  if (cached && Date.now() - cached.ts < 1000 * 60 * 15) {
+  if (cached && Date.now() - cached.ts < 1000 * 60 * 20) {
     return cached.streamUrl;
   }
 
@@ -114,14 +124,14 @@ async function resolveAudioStreamUrl(url) {
 
   for (const bin of bins) {
     try {
-      const out = await runCmd(bin, args, 4500);
-      const firstLine = out
+      const out = await runCmd(bin, args, 3500);
+      const line = out
         .split(/\r?\n/)
         .map((s) => s.trim())
         .find((s) => /^https?:\/\//i.test(s));
-      if (firstLine) {
-        streamCache.set(url, { streamUrl: firstLine, ts: Date.now() });
-        return firstLine;
+      if (line) {
+        streamCache.set(url, { streamUrl: line, ts: Date.now() });
+        return line;
       }
     } catch {}
   }
@@ -129,19 +139,20 @@ async function resolveAudioStreamUrl(url) {
 }
 
 async function searchTracks(query) {
-  const q = String(query || '').trim().toLowerCase();
+  const q = String(query || '').trim();
   if (!q) return [];
-  const cached = searchCache.get(q);
+  const key = q.toLowerCase();
+  const cached = searchCache.get(key);
   if (cached && Date.now() - cached.ts < 1000 * 60 * 15) {
     return cached.items;
   }
 
   const bins = process.platform === 'win32' ? ['yt-dlp.exe', 'yt-dlp'] : ['yt-dlp'];
-  const args = ['ytsearch6:' + q, '--dump-single-json', '--flat-playlist', '--no-warnings'];
+  const args = ['ytsearch5:' + q, '--dump-single-json', '--flat-playlist', '--no-warnings'];
 
   for (const bin of bins) {
     try {
-      const out = await runCmd(bin, args, 4500);
+      const out = await runCmd(bin, args, 3500);
       const parsed = JSON.parse(out);
       const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
       const items = entries.map((item, idx) => ({
@@ -152,7 +163,7 @@ async function searchTracks(query) {
         query: q,
       }));
       if (items.length) {
-        searchCache.set(q, { items, ts: Date.now() });
+        searchCache.set(key, { items, ts: Date.now() });
         return items;
       }
     } catch {}
@@ -160,44 +171,46 @@ async function searchTracks(query) {
   return [];
 }
 
-function scoreCandidate(item, state, index = 0) {
+function scoreTrack(item, state, index = 0) {
   let score = 0;
-  score += Number(item.votes || 0) * 25;
-  score += Math.max(0, 15 - index * 2);
+  score += Number(item.votes || 0) * 30;
+  score += Math.max(0, 20 - index * 2);
   const dur = Number(item.duration || 0);
-  if (dur >= 45 && dur <= 600) score += 8;
+  if (dur >= 40 && dur <= 720) score += 8;
 
   const hIdx = historyIndex(state, item);
   if (hIdx !== -1) {
-    // Jika terpaksa memakai riwayat lama (semua sudah terputar), pilih yang paling lama diputar
+    // Penalti besar agar tidak terputar ulang otomatis; jika terpaksa, pilih yang paling lama
     score -= 10000 - hIdx;
   }
   return score;
 }
 
-function pickBestFromList(list, state, allowPlayed = false) {
+function pickBestCandidate(list, state, allowPlayed = false) {
   if (!Array.isArray(list) || !list.length) return { track: null, index: -1 };
-  const ranked = list
+  const scored = list
     .map((item, index) => ({
       item,
       index,
       played: wasAlreadyPlayed(state, item),
-      score: scoreCandidate(item, state, index),
+      score: scoreTrack(item, state, index),
     }))
     .filter((entry) => allowPlayed || !entry.played)
     .sort((a, b) => b.score - a.score);
 
-  if (!ranked.length) return { track: null, index: -1 };
-  return { track: ranked[0].item, index: ranked[0].index };
+  if (!scored.length) return { track: null, index: -1 };
+  return { track: scored[0].item, index: scored[0].index };
 }
 
-function prefetchInBackground(onDone) {
-  if (prefetchBusy) return;
-  prefetchBusy = true;
+function prefetchInBackground(onUpdated) {
+  if (bgBusy) return;
+  bgBusy = true;
 
   (async () => {
     try {
       const state = loadState();
+      let changed = false;
+
       if (state.nowPlaying && !state.nowPlaying.streamUrl && state.nowPlaying.url) {
         const sUrl = await resolveAudioStreamUrl(state.nowPlaying.url);
         if (sUrl) {
@@ -205,110 +218,103 @@ function prefetchInBackground(onDone) {
           if (fresh.nowPlaying && fresh.nowPlaying.url === state.nowPlaying.url) {
             fresh.nowPlaying.streamUrl = sUrl;
             saveState(fresh);
-            if (typeof onDone === 'function') onDone();
+            changed = true;
           }
         }
       }
 
-      const latest = loadState();
-      if (latest.autoDJ && latest.approvedQueue.length < 2) {
-        const pool = latest.fallbackQueries.length ? latest.fallbackQueries : DEFAULT_STATE.fallbackQueries;
+      const current = loadState();
+      if (current.autoDJ && current.queue.length < 2) {
+        const pool = current.fallbackQueries.length ? current.fallbackQueries : DEFAULT_STATE.fallbackQueries;
         const q = pool[Math.floor(Math.random() * pool.length)];
         const hits = await searchTracks(q);
-        const freshCandidates = hits.filter((h) => !wasAlreadyPlayed(latest, h)).slice(0, 3);
-        if (freshCandidates.length > 0) {
+        const freshHits = hits.filter((h) => !wasAlreadyPlayed(current, h)).slice(0, 3);
+        if (freshHits.length) {
           const updated = loadState();
-          for (const c of freshCandidates) {
-            if (!updated.approvedQueue.some((x) => normalizeKey(x) === normalizeKey(c))) {
-              updated.approvedQueue.push(c);
+          for (const h of freshHits) {
+            if (!updated.queue.some((x) => normalizeKey(x) === normalizeKey(h))) {
+              updated.queue.push({
+                ...h,
+                requestedBy: 'Auto-DJ',
+                votes: 1,
+                createdAt: new Date().toISOString(),
+              });
+              changed = true;
             }
           }
-          saveState(updated);
-          if (typeof onDone === 'function') onDone();
+          if (changed) saveState(updated);
         }
+      }
+
+      if (changed && typeof onUpdated === 'function') {
+        onUpdated();
       }
     } catch {}
     finally {
-      prefetchBusy = false;
+      bgBusy = false;
     }
   })();
 }
 
-function addPendingRequest({ id, title, url, duration, requestedBy }) {
+async function addRequest({ title, url, requestedBy }) {
   const state = loadState();
-  const cleanTitle = String(title || '').trim() || 'Request Lagu';
-  const cleanUrl = String(url || '').trim();
+  const rawInput = String(title || '').trim();
+  const urlMatch = String(url || rawInput).match(/https?:\/\/\S+/i);
+  let cleanUrl = urlMatch ? urlMatch[0] : '';
+  let cleanTitle = rawInput.replace(cleanUrl, '').replace(/\|/g, ' ').trim();
+  let duration = 0;
+  let id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+  if (!cleanUrl && cleanTitle) {
+    const hits = await searchTracks(cleanTitle);
+    if (hits[0]) {
+      id = hits[0].id || id;
+      cleanUrl = hits[0].url || '';
+      cleanTitle = hits[0].title || cleanTitle;
+      duration = Number(hits[0].duration || 0);
+    }
+  }
+
   const item = {
-    id: id || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    title: cleanTitle,
+    id,
+    title: cleanTitle || 'Request Lagu',
     url: cleanUrl,
-    duration: Number(duration || 0),
+    duration,
     requestedBy: String(requestedBy || 'Guest').trim() || 'Guest',
     votes: 1,
     createdAt: new Date().toISOString(),
   };
-  state.pending.push(item);
+
+  state.queue.push(item);
   saveState(state);
+  prefetchInBackground();
   return item;
 }
 
-function voteRequest(id) {
+function voteById(id) {
   const state = loadState();
-  const found = state.pending.find((x) => x.id === id);
-  if (!found) return null;
-  found.votes = Number(found.votes || 0) + 1;
-  state.pending.sort((a, b) => scoreCandidate(b, state) - scoreCandidate(a, state));
+  const target = state.queue.find((x) => x.id === id);
+  if (!target) return null;
+  target.votes = Number(target.votes || 0) + 1;
+  state.queue.sort((a, b) => scoreTrack(b, state) - scoreTrack(a, state));
   saveState(state);
-  return found;
+  return target;
 }
 
-function deletePendingRequest(id) {
+function removeFromQueue(id) {
   const state = loadState();
-  state.pending = state.pending.filter((x) => x.id !== id);
+  const before = state.queue.length;
+  state.queue = state.queue.filter((x) => x.id !== id);
   saveState(state);
-  return true;
+  return state.queue.length !== before;
 }
 
-function deleteApprovedItem(id) {
+async function playManual(id) {
   const state = loadState();
-  state.approvedQueue = state.approvedQueue.filter((x) => x.id !== id);
-  saveState(state);
-  return true;
-}
+  const idx = state.queue.findIndex((x) => x.id === id);
+  if (idx === -1) return null;
 
-function toggleAutoDJ() {
-  const state = loadState();
-  state.autoDJ = !state.autoDJ;
-  saveState(state);
-  return state.autoDJ;
-}
-
-function addFallbackQuery(query) {
-  const state = loadState();
-  const q = String(query || '').trim();
-  if (!q) return state.fallbackQueries;
-  if (!state.fallbackQueries.includes(q)) {
-    state.fallbackQueries.push(q);
-    saveState(state);
-  }
-  return state.fallbackQueries;
-}
-
-async function playManualTrackById(id) {
-  const state = loadState();
-  let chosen = null;
-
-  const appIdx = state.approvedQueue.findIndex((x) => x.id === id);
-  if (appIdx !== -1) {
-    chosen = state.approvedQueue.splice(appIdx, 1)[0];
-  } else {
-    const penIdx = state.pending.findIndex((x) => x.id === id);
-    if (penIdx !== -1) {
-      chosen = state.pending.splice(penIdx, 1)[0];
-    }
-  }
-
-  if (!chosen) return null;
+  const [chosen] = state.queue.splice(idx, 1);
   if (state.nowPlaying) markPlayed(state, state.nowPlaying);
 
   const cachedStream = chosen.url && streamCache.get(chosen.url) ? streamCache.get(chosen.url).streamUrl : '';
@@ -326,7 +332,7 @@ async function playManualTrackById(id) {
   return track;
 }
 
-async function skipCurrentTrack() {
+async function skipTrack() {
   const state = loadState();
   if (state.nowPlaying) {
     markPlayed(state, state.nowPlaying);
@@ -334,54 +340,38 @@ async function skipCurrentTrack() {
 
   let nextTrack = null;
 
-  // 1. Prioritas approvedQueue (belum pernah diputar)
-  const appPick = pickBestFromList(state.approvedQueue, state, false);
-  if (appPick.track) {
-    nextTrack = state.approvedQueue.splice(appPick.index, 1)[0];
+  // 1. Pilih kandidat terbaik di antrean yang belum pernah diputar
+  const freshPick = pickBestCandidate(state.queue, state, false);
+  if (freshPick.track) {
+    [nextTrack] = state.queue.splice(freshPick.index, 1);
   }
 
-  // 2. Prioritas pending (belum pernah diputar)
-  if (!nextTrack) {
-    const penPick = pickBestFromList(state.pending, state, false);
-    if (penPick.track) {
-      nextTrack = state.pending.splice(penPick.index, 1)[0];
-    }
-  }
-
-  // 3. Cek searchCache (belum pernah diputar)
+  // 2. Cek cache pencarian jika antrean belum punya lagu baru
   if (!nextTrack && state.autoDJ) {
     for (const entry of searchCache.values()) {
-      const freshPick = pickBestFromList(entry.items || [], state, false);
-      if (freshPick.track) {
-        nextTrack = freshPick.track;
+      const cachedPick = pickBestCandidate(entry.items || [], state, false);
+      if (cachedPick.track) {
+        nextTrack = cachedPick.track;
         break;
       }
     }
   }
 
-  // 4. Jika antrean & cache belum punya lagu baru, cari langsung dari query fallback
+  // 3. Jika antrean & cache kosong, ambil query fallback secara cepat
   if (!nextTrack && state.autoDJ) {
     const pool = state.fallbackQueries.length ? state.fallbackQueries : DEFAULT_STATE.fallbackQueries;
     const q = pool[Math.floor(Math.random() * pool.length)];
     const hits = await searchTracks(q);
-    const freshHit = pickBestFromList(hits, state, false);
-    if (freshHit.track) {
-      nextTrack = freshHit.track;
-    } else if (hits.length > 0) {
-      // Fallback terakhir bila semua sudah pernah terputar agar tidak pernah berhenti kosong
-      const oldestHit = pickBestFromList(hits, state, true);
-      nextTrack = oldestHit.track;
-    }
+    const freshHit = pickBestCandidate(hits, state, false);
+    nextTrack = freshHit.track || (hits.length ? pickBestCandidate(hits, state, true).track : null);
   }
 
-  // 5. Fallback terakhir dari approvedQueue/pending yang sudah pernah diputar jika autoDJ mati/kosong
-  if (!nextTrack) {
-    const anyApp = pickBestFromList(state.approvedQueue, state, true);
-    if (anyApp.track) nextTrack = state.approvedQueue.splice(anyApp.index, 1)[0];
-  }
-  if (!nextTrack) {
-    const anyPen = pickBestFromList(state.pending, state, true);
-    if (anyPen.track) nextTrack = state.pending.splice(anyPen.index, 1)[0];
+  // 4. Fallback terakhir dari antrean lama bila semua sudah pernah diputar
+  if (!nextTrack && state.queue.length > 0) {
+    const anyPick = pickBestCandidate(state.queue, state, true);
+    if (anyPick.track) {
+      [nextTrack] = state.queue.splice(anyPick.index, 1);
+    }
   }
 
   if (!nextTrack) {
@@ -405,39 +395,47 @@ async function skipCurrentTrack() {
   return track;
 }
 
+function toggleAutoDJ() {
+  const state = loadState();
+  state.autoDJ = !state.autoDJ;
+  saveState(state);
+  return state.autoDJ;
+}
+
+function clearHistory() {
+  const state = loadState();
+  state.playedHistory = [];
+  saveState(state);
+  return true;
+}
+
 function getSummary() {
   const state = loadState();
-  const sortedPending = state.pending
+  const sortedQueue = state.queue
     .slice()
-    .sort((a, b) => scoreCandidate(b, state) - scoreCandidate(a, state));
+    .sort((a, b) => scoreTrack(b, state) - scoreTrack(a, state));
 
   return {
     nowPlaying: state.nowPlaying || null,
-    pendingCount: sortedPending.length,
-    approvedQueueCount: state.approvedQueue.length,
-    rejectedCount: state.rejected.length,
+    queue: sortedQueue,
+    queueCount: sortedQueue.length,
     playedCount: (state.playedHistory || []).length,
     autoDJ: Boolean(state.autoDJ),
-    fallbackCount: state.fallbackQueries.length,
-    pending: sortedPending,
-    approvedQueue: state.approvedQueue,
-    rejected: state.rejected,
     updatedAt: new Date().toISOString(),
   };
 }
 
 module.exports = {
-  searchTracks,
-  resolveAudioStreamUrl,
-  prefetchInBackground,
-  addPendingRequest,
-  voteRequest,
-  deletePendingRequest,
-  deleteApprovedItem,
-  playManualTrackById,
-  skipCurrentTrack,
+  addRequest,
+  voteById,
+  removeFromQueue,
+  playManual,
+  skipTrack,
   toggleAutoDJ,
-  addFallbackQuery,
+  clearHistory,
   getSummary,
+  resolveAudioStreamUrl,
+  searchTracks,
+  prefetchInBackground,
   loadState,
 };
