@@ -284,15 +284,15 @@ const HTML_PAGE = `<!doctype html>
       audioEl.addEventListener('timeupdate', () => {
         if (!audioEl.duration || !Number.isFinite(audioEl.duration)) return;
         const remainingSec = audioEl.duration - audioEl.currentTime;
-        if (remainingSec > 0 && remainingSec <= 0.7 && !isFadingOut && !audioEl.paused) {
+        if (remainingSec > 0 && remainingSec <= 0.45 && !isFadingOut && !audioEl.paused) {
           isFadingOut = true;
-          fadeAudioTo(0, 550);
+          fadeAudioTo(0, 350);
         }
       });
 
       audioEl.addEventListener('ended', async () => {
         if (isFadingOut) {
-          await fadeAudioTo(0, 150);
+          await fadeAudioTo(0, 100);
         }
         isFadingOut = false;
         if (!busyAction) {
@@ -369,7 +369,7 @@ const HTML_PAGE = `<!doctype html>
       try {
         if (audioEl && !audioEl.paused && audioEl.volume > 0.02) {
           isFadingOut = true;
-          await fadeAudioTo(0, 450);
+          await fadeAudioTo(0, 300);
         }
         const res = await api('/api/skip', {});
         isFadingOut = false;
