@@ -4,3 +4,8 @@ queue.json
 audio-cache/
 *.log
 .DS_Store
+node_modules
+auth_info_baileys
+queue.json
+queue.json.tmp
+*.bak

@@ -12,6 +12,7 @@ const {
   clearHistory,
   getSummary,
   resolveAudioStreamUrl,
+  invalidateStream,
   searchTracks,
   prefetchInBackground,
 } = require('./jukebox');
@@ -23,7 +24,7 @@ const PUBLIC_HTML = path.join(__dirname, 'public', 'index.html');
 
 const clients = new Set();
 let advanceTimer = null;
-let advancing = false;
+let skipLock = null; // promise skip yang sedang berjalan
 
 function broadcast() {
   const msg = `data: ${JSON.stringify(getSummary())}\n\n`;
@@ -36,28 +37,40 @@ function broadcast() {
   }
 }
 
-async function autoAdvance() {
-  if (advancing) return;
-  advancing = true;
-  try {
-    await skipTrack();
-    broadcast();
-  } finally {
-    advancing = false;
-    armTimer();
-  }
+// Semua skip (timer, tombol, WA) lewat sini: tidak pernah jalan paralel
+async function safeSkip(fromId) {
+  if (skipLock) return skipLock;
+  const np = getSummary().nowPlaying;
+  // Klien melaporkan lagu yang sudah selesai, tapi server sudah pindah: abaikan
+  if (fromId && np && String(np.id) !== String(fromId)) return np;
+  skipLock = (async () => {
+    try {
+      return await skipTrack();
+    } finally {
+      skipLock = null;
+    }
+  })();
+  return skipLock;
 }
 
 function armTimer() {
-  if (advanceTimer) {
-    clearTimeout(advanceTimer);
-    advanceTimer = null;
-  }
-  const sum = getSummary();
-  const np = sum.nowPlaying;
+  if (advanceTimer) clearTimeout(advanceTimer);
+  const np = getSummary().nowPlaying;
   const dur = np && Number(np.duration || 0);
-  const waitMs = dur > 10 && dur < 7200 ? dur * 1000 : 180000;
-  advanceTimer = setTimeout(autoAdvance, waitMs);
+  // Cadangan saja (kalau tidak ada tab terbuka): durasi + 30 detik
+  const waitMs = dur > 10 && dur < 7200 ? dur * 1000 + 30000 : 300000;
+  const armedId = np ? np.id : null;
+  advanceTimer = setTimeout(async () => {
+    try {
+      const cur = getSummary().nowPlaying;
+      if ((cur ? cur.id : null) === armedId) await safeSkip();
+      broadcast();
+    } catch (e) {
+      console.error('[autoAdvance]', e.message);
+    } finally {
+      armTimer();
+    }
+  }, waitMs);
 }
 
 function readJson(req) {
@@ -78,199 +91,210 @@ function readJson(req) {
   });
 }
 
+function send(res, code, obj) {
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify(obj));
+}
+
 function authed(req, body) {
   const token = req.headers['x-host-pin'] || (body && body.pin) || '';
   return String(token) === HOST_PIN;
 }
 
+async function getUpstream(np, rangeHeader, force) {
+  let target = '';
+  if (!force && np.streamUrl) target = String(np.streamUrl).trim().split(/\r?\n/)[0].trim();
+  if (!target && np.url) target = await resolveAudioStreamUrl(np.url, force);
+  if (!target && np.title) {
+    const hits = await searchTracks(np.title, 1);
+    if (hits[0] && hits[0].url) target = await resolveAudioStreamUrl(hits[0].url, force);
+  }
+  if (!target || !/^https?:\/\//i.test(target)) return null;
+  const headers = { 'User-Agent': 'Mozilla/5.0' };
+  if (rangeHeader) headers.Range = rangeHeader;
+  return fetch(target, { headers });
+}
+
 const server = http.createServer(async (req, res) => {
-  if (req.method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, x-host-pin',
-    });
-    res.end();
-    return;
-  }
+  try {
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type, x-host-pin',
+      });
+      res.end();
+      return;
+    }
 
-  const urlPath = (req.url || '/').split('?')[0];
+    const urlPath = (req.url || '/').split('?')[0];
 
-  if (req.method === 'GET' && urlPath === '/') {
-    const html = fs.existsSync(PUBLIC_HTML) ? fs.readFileSync(PUBLIC_HTML, 'utf8') : '<h1>Oentoe Jukebox</h1>';
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(html);
-    return;
-  }
+    if (req.method === 'GET' && urlPath === '/') {
+      const html = fs.existsSync(PUBLIC_HTML) ? fs.readFileSync(PUBLIC_HTML, 'utf8') : '<h1>Oentoe Jukebox</h1>';
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end(html);
+      return;
+    }
 
-  if (req.method === 'GET' && urlPath === '/api/stream') {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'Access-Control-Allow-Origin': '*',
-    });
-    res.write(`data: ${JSON.stringify(getSummary())}\n\n`);
-    clients.add(res);
-    req.on('close', () => clients.delete(res));
-    return;
-  }
+    if (req.method === 'GET' && urlPath === '/api/stream') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.write(`data: ${JSON.stringify(getSummary())}\n\n`);
+      clients.add(res);
+      const hb = setInterval(() => {
+        try {
+          res.write(': ping\n\n');
+        } catch {}
+      }, 25000);
+      req.on('close', () => {
+        clearInterval(hb);
+        clients.delete(res);
+      });
+      return;
+    }
 
-  if (req.method === 'GET' && urlPath === '/api/status') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(getSummary()));
-    return;
-  }
+    if (req.method === 'GET' && urlPath === '/api/status') {
+      send(res, 200, getSummary());
+      return;
+    }
 
-  if (req.method === 'GET' && urlPath === '/api/audio') {
-    try {
+    if (req.method === 'GET' && urlPath === '/api/audio') {
       const np = getSummary().nowPlaying;
-      let target = np && np.streamUrl ? String(np.streamUrl).trim().split(/\r?\n/)[0].trim() : '';
-
-      if (!target && np && np.url) {
-        target = await resolveAudioStreamUrl(np.url);
+      if (!np) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Belum ada lagu');
+        return;
       }
-      if (!target && np && np.title) {
-        const hits = await searchTracks(np.title);
-        if (hits[0] && hits[0].url) {
-          target = await resolveAudioStreamUrl(hits[0].url);
+      try {
+        let upstream = await getUpstream(np, req.headers.range, false);
+        // Stream kedaluwarsa: resolve ulang sekali
+        if (upstream && [403, 404, 410].includes(upstream.status)) {
+          invalidateStream(np.url);
+          upstream = await getUpstream(np, req.headers.range, true);
+        }
+        if (!upstream) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Stream audio belum tersedia');
+          return;
+        }
+
+        const resHeaders = { 'Accept-Ranges': 'bytes' };
+        for (const h of ['content-type', 'content-length', 'content-range']) {
+          const v = upstream.headers.get(h);
+          if (v) resHeaders[h] = v;
+        }
+        res.writeHead(upstream.status, resHeaders);
+        if (!upstream.body) {
+          res.end();
+          return;
+        }
+        const nodeStream = Readable.fromWeb(upstream.body);
+        nodeStream.on('error', () => res.destroy());
+        res.on('close', () => nodeStream.destroy());
+        nodeStream.pipe(res);
+      } catch (err) {
+        if (!res.headersSent) {
+          res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('Gagal memutar stream: ' + err.message);
+        } else {
+          res.destroy();
         }
       }
+      return;
+    }
 
-      if (!target || !/^https?:\/\//i.test(target)) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Stream audio belum tersedia');
-        return;
+    if (req.method === 'POST' && urlPath === '/api/request') {
+      const body = await readJson(req);
+      try {
+        const item = await addRequest(body);
+        broadcast();
+        send(res, 201, item);
+      } catch (e) {
+        send(res, 404, { error: e.message });
       }
-
-      const headers = { 'User-Agent': 'Mozilla/5.0' };
-      if (req.headers.range) headers.Range = req.headers.range;
-
-      const upstream = await fetch(target, { headers });
-      const resHeaders = { 'Accept-Ranges': 'bytes' };
-      for (const h of ['content-type', 'content-length', 'content-range']) {
-        const v = upstream.headers.get(h);
-        if (v) resHeaders[h] = v;
-      }
-
-      res.writeHead(upstream.status, resHeaders);
-      if (!upstream.body) {
-        res.end();
-        return;
-      }
-      Readable.fromWeb(upstream.body).pipe(res);
-    } catch (err) {
-      if (!res.headersSent) {
-        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
-        res.end('Gagal memutar stream: ' + err.message);
-      }
-    }
-    return;
-  }
-
-  if (req.method === 'POST' && urlPath === '/api/request') {
-    const body = await readJson(req);
-    const item = await addRequest(body);
-    broadcast();
-    res.writeHead(201, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(item));
-    return;
-  }
-
-  if (req.method === 'POST' && urlPath === '/api/vote') {
-    const body = await readJson(req);
-    const updated = voteById(body.id);
-    broadcast();
-    res.writeHead(updated ? 200 : 404, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(updated || { error: 'Not found' }));
-    return;
-  }
-
-  if (req.method === 'DELETE' && urlPath.startsWith('/api/queue/')) {
-    if (!authed(req, {})) {
-      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'PIN salah' }));
       return;
     }
-    const id = decodeURIComponent(urlPath.replace('/api/queue/', ''));
-    const ok = removeFromQueue(id);
-    broadcast();
-    res.writeHead(ok ? 200 : 404, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok }));
-    return;
-  }
 
-  if (req.method === 'POST' && urlPath === '/api/play-manual') {
-    const body = await readJson(req);
-    if (!authed(req, body)) {
-      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'PIN salah' }));
+    if (req.method === 'POST' && urlPath === '/api/vote') {
+      const body = await readJson(req);
+      const updated = voteById(body.id);
+      broadcast();
+      send(res, updated ? 200 : 404, updated || { error: 'Not found' });
       return;
     }
-    const track = await playManual(body.id);
-    broadcast();
-    armTimer();
-    res.writeHead(track ? 200 : 404, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ nowPlaying: track, summary: getSummary() }));
-    return;
-  }
 
-  if (req.method === 'POST' && urlPath === '/api/skip') {
-    const body = await readJson(req);
-    if (!authed(req, body)) {
-      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'PIN salah' }));
+    if (req.method === 'DELETE' && urlPath.startsWith('/api/queue/')) {
+      if (!authed(req, {})) return send(res, 401, { error: 'PIN salah' });
+      const ok = removeFromQueue(decodeURIComponent(urlPath.replace('/api/queue/', '')));
+      broadcast();
+      send(res, ok ? 200 : 404, { ok });
       return;
     }
-    const track = await skipTrack();
-    broadcast();
-    armTimer();
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ nowPlaying: track, summary: getSummary() }));
-    return;
-  }
 
-  if (req.method === 'POST' && urlPath === '/api/autodj') {
-    const body = await readJson(req);
-    if (!authed(req, body)) {
-      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'PIN salah' }));
+    if (req.method === 'POST' && urlPath === '/api/play-manual') {
+      const body = await readJson(req);
+      if (!authed(req, body)) return send(res, 401, { error: 'PIN salah' });
+      const track = await playManual(body.id);
+      broadcast();
+      armTimer();
+      send(res, track ? 200 : 404, { nowPlaying: track, summary: getSummary() });
       return;
     }
-    const autoDJ = toggleAutoDJ();
-    broadcast();
-    armTimer();
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ autoDJ, summary: getSummary() }));
-    return;
-  }
 
-  if (req.method === 'POST' && urlPath === '/api/clear-history') {
-    const body = await readJson(req);
-    if (!authed(req, body)) {
-      res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify({ error: 'PIN salah' }));
+    if (req.method === 'POST' && urlPath === '/api/skip') {
+      const body = await readJson(req);
+      if (!authed(req, body)) return send(res, 401, { error: 'PIN salah' });
+      const track = await safeSkip(body.from);
+      broadcast();
+      armTimer();
+      send(res, 200, { nowPlaying: track, summary: getSummary() });
       return;
     }
-    clearHistory();
-    broadcast();
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: true, summary: getSummary() }));
-    return;
-  }
 
-  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-  res.end('Not found');
+    if (req.method === 'POST' && urlPath === '/api/autodj') {
+      const body = await readJson(req);
+      if (!authed(req, body)) return send(res, 401, { error: 'PIN salah' });
+      const autoDJ = toggleAutoDJ();
+      broadcast();
+      armTimer();
+      send(res, 200, { autoDJ, summary: getSummary() });
+      return;
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/clear-history') {
+      const body = await readJson(req);
+      if (!authed(req, body)) return send(res, 401, { error: 'PIN salah' });
+      clearHistory();
+      broadcast();
+      send(res, 200, { ok: true, summary: getSummary() });
+      return;
+    }
+
+    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Not found');
+  } catch (e) {
+    console.error('[server]', e);
+    if (!res.headersSent) send(res, 500, { error: e.message });
+    else res.end();
+  }
 });
+
+// WA bot memakai safeSkip yang sama supaya tidak bentrok dengan tab/timer
+module.exports = { safeSkip };
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`Oentoe Jukebox aktif di http://0.0.0.0:${PORT}`);
   armTimer();
   prefetchInBackground(() => broadcast());
-  if (typeof startWaBot === 'function') {
-    startWaBot(() => {
+  startWaBot(
+    () => {
       broadcast();
       armTimer();
-    }).catch((e) => console.error('[WA BOT]', e.message));
-  }
+    },
+    safeSkip
+  ).catch((e) => console.error('[WA BOT]', e.message));
 });

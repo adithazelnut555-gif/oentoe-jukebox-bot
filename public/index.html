@@ -127,7 +127,9 @@
       }[m]));
     }
 
-    async function nextSong() {
+    // fromId = id lagu yang barusan selesai/error. Kalau server sudah pindah lagu, skip diabaikan.
+    // Tombol Next manual tidak mengirim fromId (selalu skip).
+    async function nextSong(fromId) {
       if (skipping) return;
       skipping = true;
       btnSkip.disabled = true;
@@ -135,7 +137,7 @@
         await fetch('/api/skip', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'x-host-pin': pin() },
-          body: JSON.stringify({ pin: pin() }),
+          body: JSON.stringify({ pin: pin(), from: fromId || undefined }),
         });
         await refresh();
       } finally {
@@ -144,13 +146,19 @@
       }
     }
 
+    function currentId() {
+      return currentKey.split('|')[0];
+    }
+
     player.addEventListener('ended', () => {
-      setTimeout(() => nextSong(), 900);
+      const id = currentId();
+      setTimeout(() => nextSong(id), 900);
     });
 
     player.addEventListener('error', () => {
       if (player.getAttribute('src')) {
-        setTimeout(() => nextSong(), 1200);
+        const id = currentId();
+        setTimeout(() => nextSong(id), 1200);
       }
     });
 
@@ -241,11 +249,14 @@
     }
 
     async function refresh() {
-      const r = await fetch('/api/status');
-      if (r.ok) render(await r.json());
+      try {
+        const r = await fetch('/api/status');
+        if (r.ok) render(await r.json());
+      } catch {}
     }
 
-    btnSkip.onclick = nextSong;
+    // Klik tombol Next = skip paksa (tanpa fromId)
+    btnSkip.onclick = () => nextSong();
 
     btnAutoDJ.onclick = async () => {
       await fetch('/api/autodj', {
@@ -270,12 +281,25 @@
       const title = document.getElementById('req-query').value.trim();
       const requestedBy = document.getElementById('req-by').value.trim();
       if (!title) return;
-      await fetch('/api/request', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title, requestedBy }),
-      });
-      e.target.reset();
+      const btn = e.target.querySelector('button[type=submit]');
+      btn.disabled = true;
+      btn.textContent = 'Mencari...';
+      try {
+        const r = await fetch('/api/request', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title, requestedBy }),
+        });
+        if (!r.ok) {
+          const err = await r.json().catch(() => ({}));
+          alert(err.error || 'Gagal menambah lagu');
+        } else {
+          e.target.reset();
+        }
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Tambah';
+      }
       await refresh();
     };
 
