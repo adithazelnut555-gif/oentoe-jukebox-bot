@@ -54,7 +54,6 @@ function loadState() {
       fallbackIndex: 0,
     };
   }
-}
 
 function saveState(state) {
   fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2));
@@ -163,6 +162,7 @@ function voteRequest(number, voterId = 'guest') {
 
   renumberQueue(state);
   saveState(state);
+  triggerPrefetch(state.nowPlaying?.requestedByJid || null);
   return target;
 }
 
@@ -174,6 +174,7 @@ function deletePendingRequest(number) {
   const [removed] = state.pending.splice(idx, 1);
   renumberQueue(state);
   saveState(state);
+  triggerPrefetch(state.nowPlaying?.requestedByJid || null);
   return removed;
 }
 
@@ -375,12 +376,20 @@ function getNextQueueSignature(state) {
   }
   if (state.pending && state.pending.length > 0) {
     const first = state.pending[0];
-    return 'pen:' + (first.requestId || first.number || '') + ':' + (first.query || '');
+    return 'pen:' + String(first.query || first.title || '').trim().toLowerCase();
   }
   if (state.autoDJ) {
     return 'autodj:' + (state.nowPlaying?.id || state.nowPlaying?.title || 'start');
   }
   return 'none';
+}
+
+function triggerPrefetch(targetChat = null) {
+  setImmediate(() => {
+    try {
+      prefetchNextTrack(loadState(), targetChat).catch(() => {});
+    } catch {}
+  });
 }
 
 async function prefetchNextTrack(state, targetChat = null) {
@@ -395,6 +404,47 @@ async function prefetchNextTrack(state, targetChat = null) {
   if (preloadingPromise) {
     return preloadingPromise;
   }
+
+  preloadingPromise = (async () => {
+    try {
+      let track = null;
+      if (state.approvedQueue && state.approvedQueue.length > 0) {
+        const next = state.approvedQueue[0];
+        track = { ...next, startedAt: new Date().toISOString() };
+      } else if (state.pending && state.pending.length > 0) {
+        const first = state.pending[0];
+        const queryText = String(first.query || first.title || '').trim();
+        const matches = await searchTracks(queryText, 1);
+        const picked = matches[0] || {
+          id: first.requestId || Date.now().toString(),
+          title: queryText,
+          artist: 'Unknown',
+          durationSec: 180,
+          url: queryText,
+        };
+        track = await prepareTrackForPlay(picked, {
+          requestedBy: first.requesterName || 'Queue',
+          requestedByJid: targetChat || first.chatJid || null,
+          votes: Array.isArray(first.voters) ? first.voters.length : (first.votes || 0),
+          approvedBy: 'Queue',
+          isAutoDJ: false,
+        });
+      } else if (state.autoDJ) {
+        track = await buildAutoDJTrack(state, targetChat);
+      }
+      if (track) {
+        preloadedNext = { sig, track };
+      }
+      return track;
+    } catch {
+      return null;
+    } finally {
+      preloadingPromise = null;
+    }
+  })();
+
+  return preloadingPromise;
+}
 
   preloadingPromise = (async () => {
     try {
@@ -454,7 +504,7 @@ async function skipCurrentTrack(chatJid = null) {
   } else if (state.pending.length > 0) {
     const reqItem = state.pending.shift();
     renumberQueue(state);
-    const expectedSig = 'pen:' + (reqItem.requestId || reqItem.number || '') + ':' + (reqItem.query || '');
+    const expectedSig = 'pen:' + String(reqItem.query || reqItem.title || '').trim().toLowerCase();
     if (preloadedNext && preloadedNext.sig === expectedSig && preloadedNext.track) {
       state.nowPlaying = {
         ...preloadedNext.track,
@@ -498,9 +548,7 @@ async function skipCurrentTrack(chatJid = null) {
   }
 
   saveState(state);
-  setImmediate(() => {
-    prefetchNextTrack(loadState(), targetChat).catch(() => {});
-  });
+  triggerPrefetch(targetChat);
   return state.nowPlaying;
 }
 
