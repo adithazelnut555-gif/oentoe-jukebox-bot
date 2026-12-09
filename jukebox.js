@@ -59,6 +59,7 @@ function loadState() {
     };
   }
 
+  }
 function saveState(state) {
   fs.writeFileSync(DATA_FILE, JSON.stringify(state, null, 2));
 }
@@ -493,7 +494,6 @@ async function prefetchNextTrack(state, targetChat = null) {
   })();
 
   return preloadingPromise;
-}
 
 async function skipCurrentTrack(chatJid = null) {
   const state = loadState();
