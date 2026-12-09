@@ -315,7 +315,7 @@ const HTML_PAGE = `<!doctype html>
             ' • req: ' + (np.requestedBy || '-') +
             ' • Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
         }
-        const playableUrl = np.streamUrl ? ('/api/stream?track=' + encodeURIComponent((np.id || '') + '_' + (np.startedAt || ''))) : '';
+        const playableUrl = np.streamUrl ? ('/api/audio?track=' + encodeURIComponent((np.id || '') + '_' + (np.startedAt || ''))) : '';
         if (playableUrl && playableUrl !== currentSrc && audioEl) {
           currentSrc = playableUrl;
           audioEl.src = playableUrl;
@@ -486,6 +486,51 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && urlPath === '/') {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
     res.end(HTML_PAGE);
+    return;
+  }
+
+
+  if (req.method === 'GET' && urlPath === '/api/audio') {
+    try {
+      const sum = typeof getSummary === 'function' ? getSummary() : null;
+      const np = sum && sum.nowPlaying ? sum.nowPlaying : null;
+      let target = np && np.streamUrl ? String(np.streamUrl).trim().split(/\r?\n/)[0].trim() : '';
+      if (!target && np && np.url && /^https?:\/\//i.test(np.url)) {
+        const jb = require('./jukebox');
+        if (typeof jb.resolveAudioStreamUrl === 'function') {
+          const r = await jb.resolveAudioStreamUrl(np.url);
+          if (typeof r === 'string') target = r.trim().split(/\r?\n/)[0].trim();
+        }
+      }
+      if (!target || !/^https?:\/\//i.test(target)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Audio stream belum tersedia');
+        return;
+      }
+      const headers = { 'User-Agent': 'Mozilla/5.0' };
+      if (req.headers.range) headers.Range = req.headers.range;
+      const upstream = await fetch(target, { headers });
+      const resHeaders = {};
+      const ct = upstream.headers.get('content-type');
+      if (ct) resHeaders['Content-Type'] = ct;
+      const cl = upstream.headers.get('content-length');
+      if (cl) resHeaders['Content-Length'] = cl;
+      const cr = upstream.headers.get('content-range');
+      if (cr) resHeaders['Content-Range'] = cr;
+      resHeaders['Accept-Ranges'] = 'bytes';
+      res.writeHead(upstream.status, resHeaders);
+      if (!upstream.body) {
+        res.end();
+        return;
+      }
+      const { Readable } = require('stream');
+      Readable.fromWeb(upstream.body).pipe(res);
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Gagal memuat audio: ' + err.message);
+      }
+    }
     return;
   }
 
