@@ -495,6 +495,33 @@ async function prefetchNextTrack(state, targetChat = null) {
 
   return preloadingPromise;
 
+async function attachStreamUrl(track) {
+  if (!track || typeof resolveAudioStreamUrl !== 'function') return track;
+  let targetUrl = track.url || '';
+  if (!/^https?:\/\//i.test(targetUrl) && typeof searchTracks === 'function') {
+    const queryText = targetUrl || track.title || '';
+    if (queryText) {
+      const found = await searchTracks(queryText, 1);
+      if (found && found[0]) {
+        track.title = found[0].title || track.title;
+        track.artist = found[0].artist || track.artist;
+        track.durationSec = found[0].durationSec || track.durationSec || 180;
+        targetUrl = found[0].url || targetUrl;
+        track.url = targetUrl;
+      }
+    }
+  }
+  if (/^https?:\/\//i.test(targetUrl)) {
+    try {
+      const resolved = await resolveAudioStreamUrl(targetUrl);
+      if (resolved && /^https?:\/\//i.test(resolved)) {
+        track.streamUrl = resolved;
+      }
+    } catch (_) {}
+  }
+  return track;
+}
+
 async function skipCurrentTrack(chatJid = null) {
   const state = loadState();
   const targetChat = chatJid || state.nowPlaying?.requestedByJid || null;
@@ -556,6 +583,9 @@ async function skipCurrentTrack(chatJid = null) {
     state.nowPlaying = null;
   }
 
+  if (state.nowPlaying) {
+    await attachStreamUrl(state.nowPlaying);
+  }
   saveState(state);
   triggerPrefetch(targetChat);
   return state.nowPlaying;
