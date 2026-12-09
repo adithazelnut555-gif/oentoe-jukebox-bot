@@ -9,6 +9,9 @@ const qrcode = require('qrcode-terminal');
 const path = require('path');
 const { addRequest, voteById, playManual, skipTrack, toggleAutoDJ, getSummary } = require('./jukebox');
 
+// Nomor yang mau ditautkan (format 628xxxx). Kalau diisi, pakai kode pairing, bukan QR.
+const PAIR_NUMBER = String(process.env.WA_NUMBER || '').replace(/\D/g, '');
+
 const AUTH_DIR = path.join(__dirname, 'auth_info_baileys');
 
 // Whitelist nomor lain (selain nomormu sendiri), pisahkan koma. Contoh:
@@ -69,6 +72,7 @@ async function startWaBot(onStateChange, skipFn) {
   }
   console.log('[WA BOT] Menghubungkan...');
   const sock = makeWASocket(cfg);
+  let pairingAsked = false;
   currentSock = sock;
 
   sock.ev.on('creds.update', saveCreds);
@@ -76,8 +80,24 @@ async function startWaBot(onStateChange, skipFn) {
   sock.ev.on('connection.update', (update) => {
     const { connection, lastDisconnect, qr } = update;
     if (qr) {
-      console.log('[WA BOT] Scan QR berikut untuk menghubungkan WhatsApp:');
-      qrcode.generate(qr, { small: true });
+      if (PAIR_NUMBER) {
+        if (!pairingAsked) {
+          pairingAsked = true;
+          sock
+            .requestPairingCode(PAIR_NUMBER)
+            .then((code) => {
+              console.log('\n[WA BOT] KODE PAIRING: ' + String(code).match(/.{1,4}/g).join('-'));
+              console.log('Buka WhatsApp > Perangkat tertaut > Tautkan perangkat > Tautkan dengan nomor telepon saja, lalu masukkan kode itu.\n');
+            })
+            .catch((e) => {
+              pairingAsked = false;
+              console.log('[WA BOT] Gagal minta kode pairing:', e.message);
+            });
+        }
+      } else {
+        console.log('[WA BOT] Scan QR berikut untuk menghubungkan WhatsApp:');
+        qrcode.generate(qr, { small: true });
+      }
     }
     if (connection === 'open') console.log('[WA BOT] Terhubung ke WhatsApp!');
     if (connection === 'close') {
