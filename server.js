@@ -268,15 +268,17 @@ const HTML_PAGE = `<!doctype html>
       audioEl.dataset.smoothBound = '1';
 
       audioEl.addEventListener('volumechange', () => {
-        if (!isFadingOut && audioEl.volume > 0.02) {
+        if (!isFadingOut && audioEl.volume >= 0.15) {
           userTargetVolume = audioEl.volume;
         }
       });
 
       audioEl.addEventListener('play', () => {
         isFadingOut = false;
-        audioEl.volume = 0.02;
-        fadeAudioTo(userTargetVolume || 1.0, 550);
+        const target = (userTargetVolume && userTargetVolume >= 0.15) ? userTargetVolume : 1.0;
+        userTargetVolume = target;
+        audioEl.volume = 0.05;
+        fadeAudioTo(target, 450);
       });
 
       audioEl.addEventListener('timeupdate', () => {
