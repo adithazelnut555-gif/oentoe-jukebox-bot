@@ -315,7 +315,7 @@ const HTML_PAGE = `<!doctype html>
             ' • req: ' + (np.requestedBy || '-') +
             ' • Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
         }
-        const playableUrl = np.streamUrl || np.url || '';
+        const playableUrl = np.streamUrl ? ('/api/stream?track=' + encodeURIComponent((np.id || '') + '_' + (np.startedAt || ''))) : '';
         if (playableUrl && playableUrl !== currentSrc && audioEl) {
           currentSrc = playableUrl;
           audioEl.src = playableUrl;

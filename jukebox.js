@@ -513,7 +513,8 @@ async function attachStreamUrl(track) {
   }
   if (/^https?:\/\//i.test(targetUrl)) {
     try {
-      const resolved = await resolveAudioStreamUrl(targetUrl);
+      const rawResolved = await resolveAudioStreamUrl(targetUrl);
+      const resolved = typeof rawResolved === "string" ? rawResolved.trim().split(/\r?\n/)[0].trim() : "";
       if (resolved && /^https?:\/\//i.test(resolved)) {
         track.streamUrl = resolved;
       }
