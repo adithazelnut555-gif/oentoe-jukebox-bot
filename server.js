@@ -55,10 +55,13 @@ async function safeSkip(fromId) {
 
 function armTimer() {
   if (advanceTimer) clearTimeout(advanceTimer);
-  const np = getSummary().nowPlaying;
+  const sum = getSummary();
+  const np = sum.nowPlaying;
   const dur = np && Number(np.duration || 0);
   // Cadangan saja (kalau tidak ada tab terbuka): durasi + 30 detik
-  const waitMs = dur > 10 && dur < 7200 ? dur * 1000 + 30000 : 300000;
+  let waitMs = dur > 10 && dur < 7200 ? dur * 1000 + 30000 : 300000;
+  // Tidak ada lagu tapi ada yang bisa diputar (Auto-DJ ON / antrean ada): mulai otomatis
+  if (!np && (sum.autoDJ || sum.queueCount > 0)) waitMs = 4000;
   const armedId = np ? np.id : null;
   advanceTimer = setTimeout(async () => {
     try {
@@ -212,6 +215,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const item = await addRequest(body);
         broadcast();
+        armTimer();
         send(res, 201, item);
       } catch (e) {
         send(res, 404, { error: e.message });

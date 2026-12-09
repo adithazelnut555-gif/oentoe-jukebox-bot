@@ -96,6 +96,8 @@ function markPlayed(state, track) {
   );
   state.playedHistory.push({
     key,
+    id: track.id || '',
+    by: track.requestedBy || '',
     title: track.title || 'Untitled',
     url: track.url || '',
     playedAt: new Date().toISOString(),
@@ -186,6 +188,103 @@ async function searchTracks(query, count = 5) {
   return [];
 }
 
+
+// ---------- Auto-DJ discovery: relevan + viral ----------
+const BAD_TITLE = /\b(full album|reaction|tutorial|karaoke|compilation|podcast|interview|trailer|news|live ?stream|1 hour|2 hours|10 hours|sound effect)\b/i;
+
+function viralQueries() {
+  const y = new Date().getFullYear();
+  return [
+    `lagu viral tiktok ${y}`,
+    `lagu indonesia terbaru ${y}`,
+    `top hits indonesia ${y}`,
+    `lagu populer minggu ini`,
+    `trending music indonesia`,
+    `lagu galau viral ${y}`,
+    `top global hits ${y}`,
+    `lagu hits ${y} playlist`,
+  ];
+}
+
+function shuffle(arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+// YouTube Mix (radio) dari satu lagu: hasilnya lagu-lagu yang relevan dengan seed
+async function mixTracks(videoId) {
+  const key = 'mix:' + videoId;
+  const cached = searchCache.get(key);
+  if (cached && Date.now() - cached.ts < 1000 * 60 * 30) return cached.items;
+  const args = [
+    `https://www.youtube.com/watch?v=${videoId}&list=RD${videoId}`,
+    '--dump-single-json', '--flat-playlist', '--no-warnings', '--playlist-end', '15',
+  ];
+  for (const bin of ytBins()) {
+    try {
+      const parsed = JSON.parse(await runCmd(bin, args));
+      const items = (Array.isArray(parsed.entries) ? parsed.entries : [])
+        .filter((e) => e && e.id)
+        .map((e) => ({
+          id: e.id,
+          title: e.title || 'Untitled Track',
+          url: `https://www.youtube.com/watch?v=${e.id}`,
+          duration: Number(e.duration || 0),
+        }));
+      if (items.length) {
+        searchCache.set(key, { items, ts: Date.now() });
+        return items;
+      }
+    } catch (e) {
+      console.error('[yt-dlp mix]', e.message.slice(0, 200));
+    }
+  }
+  return [];
+}
+
+async function discoverTracks(state, allowPlayed = false) {
+  const seeds = (state.playedHistory || [])
+    .filter((h) => h.by && h.by !== 'Auto-DJ' && /^[\w-]{11}$/.test(h.id || ''))
+    .slice(-5);
+  const taken = new Set(
+    [...state.queue, state.nowPlaying].filter(Boolean).map((t) => normalizeKey(t))
+  );
+
+  // 50% relevan dengan request terakhir, 50% viral; chill hanya cadangan
+  const order = seeds.length && Math.random() < 0.5
+    ? ['related', 'viral', 'chill']
+    : seeds.length ? ['viral', 'related', 'chill'] : ['viral', 'chill'];
+
+  for (const src of order) {
+    let items = [];
+    let longOk = false;
+    if (src === 'related') {
+      const seed = seeds[Math.floor(Math.random() * seeds.length)];
+      items = await mixTracks(seed.id);
+    } else if (src === 'viral') {
+      const qs = viralQueries();
+      items = shuffle(await searchTracks(qs[Math.floor(Math.random() * qs.length)], 10));
+    } else {
+      const pool = state.fallbackQueries.length ? state.fallbackQueries : DEFAULT_STATE.fallbackQueries;
+      items = shuffle(await searchTracks(pool[Math.floor(Math.random() * pool.length)], 5));
+      longOk = true;
+    }
+    items = items.filter((t) => {
+      if (!t.url || BAD_TITLE.test(t.title)) return false;
+      if (!longOk && t.duration && (t.duration < 60 || t.duration > 600)) return false;
+      if (taken.has(normalizeKey(t))) return false;
+      if (!allowPlayed && wasAlreadyPlayed(state, t)) return false;
+      return true;
+    });
+    if (items.length) return items;
+  }
+  return [];
+}
+
 function scoreTrack(item, state, index = 0) {
   let score = 0;
   score += Number(item.votes || 0) * 30;
@@ -237,10 +336,7 @@ function prefetchInBackground(onUpdated) {
       // 2. Auto-DJ isi antrean
       const current = loadState();
       if (current.autoDJ && current.queue.length < 2) {
-        const pool = current.fallbackQueries.length ? current.fallbackQueries : DEFAULT_STATE.fallbackQueries;
-        const q = pool[Math.floor(Math.random() * pool.length)];
-        const hits = await searchTracks(q);
-        const freshHits = hits.filter((h) => !wasAlreadyPlayed(current, h)).slice(0, 3);
+        const freshHits = (await discoverTracks(current)).slice(0, 3);
         if (freshHits.length) {
           const updated = loadState();
           let added = false;
@@ -249,7 +345,7 @@ function prefetchInBackground(onUpdated) {
               updated.queue.push({
                 ...h,
                 requestedBy: 'Auto-DJ',
-                votes: 1,
+                votes: 0,
                 createdAt: new Date().toISOString(),
               });
               added = true;
@@ -369,20 +465,9 @@ async function skipTrack() {
 
   const freshPick = pickBestCandidate(state.queue, state, false);
   if (!freshPick.track && state.autoDJ) {
-    for (const entry of searchCache.values()) {
-      const p = pickBestCandidate(entry.items || [], state, false);
-      if (p.track) {
-        nextTrack = p.track;
-        break;
-      }
-    }
-    if (!nextTrack) {
-      const pool = state.fallbackQueries.length ? state.fallbackQueries : DEFAULT_STATE.fallbackQueries;
-      const q = pool[Math.floor(Math.random() * pool.length)];
-      const hits = await searchTracks(q);
-      const h = pickBestCandidate(hits, state, false);
-      nextTrack = h.track || (hits.length ? pickBestCandidate(hits, state, true).track : null);
-    }
+    let found = await discoverTracks(state);
+    if (!found.length) found = await discoverTracks(state, true); // semua sudah pernah diputar: ulang
+    if (found[0]) nextTrack = { ...found[0], requestedBy: 'Auto-DJ', votes: 0 };
     state = loadState(); // reload setelah await
   }
 
