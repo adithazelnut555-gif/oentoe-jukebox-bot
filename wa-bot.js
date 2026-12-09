@@ -4,6 +4,7 @@ const qrcode = require('qrcode-terminal');
 const path = require('path');
 const {
   addPendingRequest,
+  searchTracks,
   skipCurrentTrack,
   toggleAutoDJ,
   getSummary,
@@ -48,9 +49,8 @@ async function startWaBot(onStateChange) {
         ? lastDisconnect.error.output.statusCode
         : null;
       const shouldReconnect = code !== DisconnectReason.loggedOut;
-      console.log('[WA BOT] Koneksi tertutup. Reconnect:', shouldReconnect);
       if (shouldReconnect) {
-        setTimeout(() => startWaBot(onStateChange).catch((e) => console.error('[WA BOT]', e.message)), 3000);
+        setTimeout(() => startWaBot(onStateChange).catch(() => {}), 4000);
       }
     }
   });
@@ -72,21 +72,43 @@ async function startWaBot(onStateChange) {
           await sock.sendMessage(jid, {
             text:
               '*Oentoe Jukebox WA Bot*\n' +
-              '• .req <judul> | <url_yt> — tambah request ke antrean\n' +
-              '• .skip — lewati lagu aktif ke antrean/Auto-DJ\n' +
+              '• .req <judul lagu> — cari & masukkan ke antrean\n' +
+              '• .req <judul> | <url_yt> — masukkan dengan link langsung\n' +
+              '• .skip — lewati lagu aktif (maks 1–2 detik)\n' +
               '• .autodj — nyalakan/matikan Auto-DJ\n' +
               '• .np — cek lagu yang sedang diputar',
           });
         } else if (cmd === 'req' || cmd === 'request') {
-          const joined = rest.join(' ');
+          const joined = rest.join(' ').trim();
+          if (!joined) {
+            await sock.sendMessage(jid, { text: 'Contoh: *.req Komang Raim Laode* atau *.req Judul | https://youtu.be/...*' });
+            continue;
+          }
+
           const [titlePart, urlPart] = joined.split('|').map((s) => (s || '').trim());
           const urlMatch = (urlPart || joined).match(/https?:\/\/\S+/i);
-          const url = urlMatch ? urlMatch[0] : '';
-          const title = (titlePart || joined.replace(url, '')).trim() || 'Request WA';
+          let url = urlMatch ? urlMatch[0] : '';
+          let title = (titlePart || joined.replace(url, '')).trim();
+          let duration = 0;
+          let id = '';
 
-          addPendingRequest({ title, url, requestedBy: senderName });
+          if (!url && title) {
+            const found = await searchTracks(title);
+            if (found.length > 0) {
+              url = found[0].url || '';
+              title = found[0].title || title;
+              duration = Number(found[0].duration || 0);
+              id = found[0].id || '';
+            }
+          }
+
+          addPendingRequest({ id, title: title || 'Request WA', url, duration, requestedBy: senderName });
           if (typeof onStateChange === 'function') onStateChange();
-          await sock.sendMessage(jid, { text: `Masuk antrean: *${title}*` });
+          await sock.sendMessage(jid, {
+            text: url
+              ? `Masuk antrean: *${title || 'Request WA'}*`
+              : `Masuk antrean (judul): *${title || 'Request WA'}*`,
+          });
         } else if (cmd === 'skip' || cmd === 'next') {
           const next = await skipCurrentTrack();
           if (typeof onStateChange === 'function') onStateChange();

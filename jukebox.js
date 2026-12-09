@@ -189,14 +189,15 @@ function pickBestFromList(list, state, allowPlayed = false) {
   return { track: ranked[0].item, index: ranked[0].index };
 }
 
-function addPendingRequest({ title, url, requestedBy }) {
+function addPendingRequest({ id, title, url, duration, requestedBy }) {
   const state = loadState();
   const cleanTitle = String(title || '').trim() || 'Request Lagu';
   const cleanUrl = String(url || '').trim();
   const item = {
-    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    id: id || `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     title: cleanTitle,
     url: cleanUrl,
+    duration: Number(duration || 0),
     requestedBy: String(requestedBy || 'Guest').trim() || 'Guest',
     votes: 1,
     createdAt: new Date().toISOString(),

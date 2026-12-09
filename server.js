@@ -10,6 +10,7 @@ const {
   toggleAutoDJ,
   getSummary,
   resolveAudioStreamUrl,
+  searchTracks,
 } = require('./jukebox');
 const { startWaBot } = require('./wa-bot');
 
@@ -143,6 +144,10 @@ const server = http.createServer(async (req, res) => {
 
       if (!target && np && np.url) {
         target = await resolveAudioStreamUrl(np.url);
+      }
+      if (!target && np && np.title) {
+        const hits = await searchTracks(np.title);
+        if (hits[0] && hits[0].url) target = await resolveAudioStreamUrl(hits[0].url);
       }
 
       if (!target || !/^https?:\/\//i.test(target)) {
