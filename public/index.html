@@ -149,9 +149,7 @@
       setTimeout(() => { triggerFastNext(); }, 1200);
     });
     player.addEventListener('error', () => {
-      if (player.getAttribute('src')) {
-        setTimeout(() => { triggerFastNext(); }, 1500);
-      }
+      setTimeout(() => { triggerFastNext(); }, 1200);
     });
 
     function renderState(sum) {

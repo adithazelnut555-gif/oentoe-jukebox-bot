@@ -67,29 +67,32 @@ function markPlayed(state, track) {
   const key = normalizeKey(track);
   if (!key) return;
   state.playedHistory = Array.isArray(state.playedHistory) ? state.playedHistory : [];
-  if (!state.playedHistory.some((h) => h.key === key)) {
-    state.playedHistory.push({
-      key,
-      title: track.title || 'Untitled',
-      url: track.url || '',
-      playedAt: new Date().toISOString(),
-    });
-    if (state.playedHistory.length > 500) {
-      state.playedHistory = state.playedHistory.slice(-500);
-    }
+  state.playedHistory = state.playedHistory.filter((h) => h.key !== key);
+  state.playedHistory.push({
+    key,
+    title: track.title || 'Untitled',
+    url: track.url || '',
+    playedAt: new Date().toISOString(),
+  });
+  if (state.playedHistory.length > 500) {
+    state.playedHistory = state.playedHistory.slice(-500);
   }
 }
 
-function wasAlreadyPlayed(state, track) {
+function historyIndex(state, track) {
   const key = normalizeKey(track);
-  if (!key) return false;
+  if (!key) return -1;
   const hist = Array.isArray(state.playedHistory) ? state.playedHistory : [];
-  return hist.some((h) => h.key === key);
+  return hist.findIndex((h) => h.key === key);
 }
 
-function runCmd(bin, args, timeoutMs = 2500) {
+function wasAlreadyPlayed(state, track) {
+  return historyIndex(state, track) !== -1;
+}
+
+function runCmd(bin, args, timeoutMs = 4500) {
   return new Promise((resolve, reject) => {
-    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 1024 * 1024 * 4 }, (err, stdout, stderr) => {
+    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 1024 * 1024 * 6 }, (err, stdout, stderr) => {
       if (err) {
         reject(new Error((stderr || err.message || 'Command failed').trim()));
         return;
@@ -111,7 +114,7 @@ async function resolveAudioStreamUrl(url) {
 
   for (const bin of bins) {
     try {
-      const out = await runCmd(bin, args, 2600);
+      const out = await runCmd(bin, args, 4500);
       const firstLine = out
         .split(/\r?\n/)
         .map((s) => s.trim())
@@ -129,16 +132,16 @@ async function searchTracks(query) {
   const q = String(query || '').trim().toLowerCase();
   if (!q) return [];
   const cached = searchCache.get(q);
-  if (cached && Date.now() - cached.ts < 1000 * 60 * 10) {
+  if (cached && Date.now() - cached.ts < 1000 * 60 * 15) {
     return cached.items;
   }
 
   const bins = process.platform === 'win32' ? ['yt-dlp.exe', 'yt-dlp'] : ['yt-dlp'];
-  const args = ['ytsearch4:' + q, '--dump-single-json', '--flat-playlist', '--no-warnings'];
+  const args = ['ytsearch6:' + q, '--dump-single-json', '--flat-playlist', '--no-warnings'];
 
   for (const bin of bins) {
     try {
-      const out = await runCmd(bin, args, 2600);
+      const out = await runCmd(bin, args, 4500);
       const parsed = JSON.parse(out);
       const entries = Array.isArray(parsed.entries) ? parsed.entries : [];
       const items = entries.map((item, idx) => ({
@@ -163,7 +166,12 @@ function scoreCandidate(item, state, index = 0) {
   score += Math.max(0, 15 - index * 2);
   const dur = Number(item.duration || 0);
   if (dur >= 45 && dur <= 600) score += 8;
-  if (wasAlreadyPlayed(state, item)) score -= 10000;
+
+  const hIdx = historyIndex(state, item);
+  if (hIdx !== -1) {
+    // Jika terpaksa memakai riwayat lama (semua sudah terputar), pilih yang paling lama diputar
+    score -= 10000 - hIdx;
+  }
   return score;
 }
 
@@ -190,7 +198,6 @@ function prefetchInBackground(onDone) {
   (async () => {
     try {
       const state = loadState();
-      // 1. Jika nowPlaying belum punya streamUrl dan punya url, resolve streamUrl di latar belakang
       if (state.nowPlaying && !state.nowPlaying.streamUrl && state.nowPlaying.url) {
         const sUrl = await resolveAudioStreamUrl(state.nowPlaying.url);
         if (sUrl) {
@@ -203,9 +210,8 @@ function prefetchInBackground(onDone) {
         }
       }
 
-      // 2. Isi stok kandidat baru di approvedQueue jika kosong & autoDJ aktif
       const latest = loadState();
-      if (latest.autoDJ && latest.approvedQueue.length === 0 && latest.pending.length === 0) {
+      if (latest.autoDJ && latest.approvedQueue.length < 2) {
         const pool = latest.fallbackQueries.length ? latest.fallbackQueries : DEFAULT_STATE.fallbackQueries;
         const q = pool[Math.floor(Math.random() * pool.length)];
         const hits = await searchTracks(q);
@@ -320,7 +326,6 @@ async function playManualTrackById(id) {
   return track;
 }
 
-// Respon instan: langsung pilih kandidat yang siap tanpa menahan klik menunggu yt-dlp
 async function skipCurrentTrack() {
   const state = loadState();
   if (state.nowPlaying) {
@@ -329,11 +334,13 @@ async function skipCurrentTrack() {
 
   let nextTrack = null;
 
+  // 1. Prioritas approvedQueue (belum pernah diputar)
   const appPick = pickBestFromList(state.approvedQueue, state, false);
   if (appPick.track) {
     nextTrack = state.approvedQueue.splice(appPick.index, 1)[0];
   }
 
+  // 2. Prioritas pending (belum pernah diputar)
   if (!nextTrack) {
     const penPick = pickBestFromList(state.pending, state, false);
     if (penPick.track) {
@@ -341,7 +348,7 @@ async function skipCurrentTrack() {
     }
   }
 
-  // Fallback instan dari searchCache jika antrean kosong
+  // 3. Cek searchCache (belum pernah diputar)
   if (!nextTrack && state.autoDJ) {
     for (const entry of searchCache.values()) {
       const freshPick = pickBestFromList(entry.items || [], state, false);
@@ -350,6 +357,31 @@ async function skipCurrentTrack() {
         break;
       }
     }
+  }
+
+  // 4. Jika antrean & cache belum punya lagu baru, cari langsung dari query fallback
+  if (!nextTrack && state.autoDJ) {
+    const pool = state.fallbackQueries.length ? state.fallbackQueries : DEFAULT_STATE.fallbackQueries;
+    const q = pool[Math.floor(Math.random() * pool.length)];
+    const hits = await searchTracks(q);
+    const freshHit = pickBestFromList(hits, state, false);
+    if (freshHit.track) {
+      nextTrack = freshHit.track;
+    } else if (hits.length > 0) {
+      // Fallback terakhir bila semua sudah pernah terputar agar tidak pernah berhenti kosong
+      const oldestHit = pickBestFromList(hits, state, true);
+      nextTrack = oldestHit.track;
+    }
+  }
+
+  // 5. Fallback terakhir dari approvedQueue/pending yang sudah pernah diputar jika autoDJ mati/kosong
+  if (!nextTrack) {
+    const anyApp = pickBestFromList(state.approvedQueue, state, true);
+    if (anyApp.track) nextTrack = state.approvedQueue.splice(anyApp.index, 1)[0];
+  }
+  if (!nextTrack) {
+    const anyPen = pickBestFromList(state.pending, state, true);
+    if (anyPen.track) nextTrack = state.pending.splice(anyPen.index, 1)[0];
   }
 
   if (!nextTrack) {

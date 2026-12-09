@@ -70,9 +70,8 @@ function scheduleAutoAdvance() {
   }
 
   const durSec = Number(np.duration || 0);
-  if (durSec > 5 && durSec < 7200) {
-    autoTimer = setTimeout(advanceTrackSafe, durSec * 1000);
-  }
+  const waitMs = (durSec > 5 && durSec < 7200) ? (durSec * 1000) : 180000;
+  autoTimer = setTimeout(advanceTrackSafe, waitMs);
 }
 
 function readBody(req) {
