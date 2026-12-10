@@ -30,6 +30,23 @@ function normalizeKey(track) {
   return idPart || urlPart || titlePart;
 }
 
+// Auto-DJ = lagu cadangan. Kalau sudah di-vote manusia, naik jadi setara request.
+function isAuto(item) {
+  return !!item && item.requestedBy === 'Auto-DJ' && Number(item.votes || 0) < 1;
+}
+
+// Request selalu di atas Auto-DJ. Antar request: vote terbanyak, lalu yang lebih dulu masuk.
+function orderedQueue(state) {
+  return state.queue.slice().sort((a, b) => {
+    const ta = isAuto(a) ? 1 : 0;
+    const tb = isAuto(b) ? 1 : 0;
+    if (ta !== tb) return ta - tb;
+    const dv = Number(b.votes || 0) - Number(a.votes || 0);
+    if (dv) return dv;
+    return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+  });
+}
+
 function loadState() {
   try {
     if (!fs.existsSync(DATA_FILE)) {
@@ -52,7 +69,7 @@ function loadState() {
     });
     return {
       nowPlaying: raw.nowPlaying || null,
-      queue,
+      queue: queue.filter((i) => !(isAuto(i) && BAD_TITLE.test(String(i.title || '')))),
       playedHistory: Array.isArray(raw.playedHistory) ? raw.playedHistory : [],
       autoDJ: typeof raw.autoDJ === 'boolean' ? raw.autoDJ : true,
       fallbackQueries:
@@ -174,6 +191,7 @@ async function searchTracks(query, count = 5) {
           title: item.title || 'Untitled Track',
           url: item.webpage_url || item.url || (item.id ? `https://www.youtube.com/watch?v=${item.id}` : ''),
           duration: Number(item.duration || 0),
+          channel: item.channel || item.uploader || '',
           query: q,
         }))
         .filter((i) => i.url);
@@ -189,8 +207,50 @@ async function searchTracks(query, count = 5) {
 }
 
 
+// ---------- Pilih versi audio bersih (tanpa skit/omongan) ----------
+function cleanScore(t, i = 0, query = '') {
+  const title = String(t.title || '');
+  const ch = String(t.channel || '');
+  const q = String(query || '').toLowerCase();
+  let sc = -i * 0.6;
+  if (/- topic$/i.test(ch)) sc += 4; // kanal audio otomatis YouTube: tanpa intro/omongan
+  if (/\b(official audio|audio|lyrics?|lirik|visualizer)\b/i.test(title)) sc += 3;
+  if (/\b(official (music )?video|mv|video clip|klip)\b/i.test(title)) sc -= 1.5;
+  for (const w of ['live', 'cover', 'reaction', 'karaoke', 'tutorial', 'remix', 'slowed', 'instrumental', 'acoustic']) {
+    if (new RegExp('\\b' + w + '\\b', 'i').test(title) && !q.includes(w)) sc -= 5;
+  }
+  return sc;
+}
+
+// Bagian "non-musik" (omongan/intro) dari komunitas SponsorBlock; klien melewatinya
+const segCache = new Map();
+async function getSkipSegments(videoId) {
+  if (!/^[\w-]{11}$/.test(videoId || '')) return [];
+  const c = segCache.get(videoId);
+  if (c && Date.now() - c.ts < 6 * 3600 * 1000) return c.segs;
+  let segs = [];
+  try {
+    const ctl = new AbortController();
+    const tm = setTimeout(() => ctl.abort(), 4000);
+    const r = await fetch(
+      `https://sponsor.ajay.app/api/skipSegments?videoID=${videoId}&category=music_offtopic`,
+      { signal: ctl.signal }
+    );
+    clearTimeout(tm);
+    if (r.ok) {
+      const j = await r.json();
+      segs = (Array.isArray(j) ? j : [])
+        .filter((x) => !x.actionType || x.actionType === 'skip')
+        .map((x) => x.segment)
+        .filter((x) => Array.isArray(x) && x[1] > x[0]);
+    }
+  } catch {}
+  segCache.set(videoId, { segs, ts: Date.now() });
+  return segs;
+}
+
 // ---------- Auto-DJ discovery: relevan + viral ----------
-const BAD_TITLE = /\b(full album|reaction|tutorial|karaoke|compilation|podcast|interview|trailer|news|live ?stream|1 hour|2 hours|10 hours|sound effect)\b/i;
+const BAD_TITLE = /\b(cover|covered|hololive|nijisanji|vtuber|nightcore|8d audio|meme|asmr|full album|reaction|tutorial|karaoke|compilation|podcast|interview|trailer|news|live ?stream|1 hour|2 hours|10 hours|sound effect)\b/i;
 
 function viralQueries() {
   const y = new Date().getFullYear();
@@ -268,6 +328,7 @@ async function discoverTracks(state, allowPlayed = false) {
     } else if (src === 'viral') {
       const qs = viralQueries();
       items = shuffle(await searchTracks(qs[Math.floor(Math.random() * qs.length)], 10));
+      items.sort((x, y) => (cleanScore(y) > 0) - (cleanScore(x) > 0));
     } else {
       const pool = state.fallbackQueries.length ? state.fallbackQueries : DEFAULT_STATE.fallbackQueries;
       items = shuffle(await searchTracks(pool[Math.floor(Math.random() * pool.length)], 5));
@@ -335,8 +396,8 @@ function prefetchInBackground(onUpdated) {
 
       // 2. Auto-DJ isi antrean
       const current = loadState();
-      if (current.autoDJ && current.queue.length < 2) {
-        const freshHits = (await discoverTracks(current)).slice(0, 3);
+      if (current.autoDJ && current.queue.filter(isAuto).length < 3) {
+        const freshHits = (await discoverTracks(current)).slice(0, 4);
         if (freshHits.length) {
           const updated = loadState();
           let added = false;
@@ -360,7 +421,7 @@ function prefetchInBackground(onUpdated) {
 
       // 3. Prefetch stream lagu berikutnya biar pindah lagu instan
       const s3 = loadState();
-      const next = pickBestCandidate(s3.queue, s3, false).track || s3.queue[0];
+      const next = orderedQueue(s3)[0];
       if (next && next.url) await resolveAudioStreamUrl(next.url);
 
       if (changed && typeof onUpdated === 'function') onUpdated();
@@ -382,17 +443,26 @@ async function addRequest({ title, url, requestedBy }) {
 
   // Search dulu (lama), baru load state, supaya tidak menimpa perubahan lain
   if (!cleanUrl && cleanTitle) {
-    const hits = await searchTracks(cleanTitle, 1);
-    if (hits[0]) {
-      id = hits[0].id || id;
-      cleanUrl = hits[0].url || '';
-      cleanTitle = hits[0].title || cleanTitle;
-      duration = Number(hits[0].duration || 0);
+    const hits = await searchTracks(cleanTitle, 6);
+    const best = hits
+      .map((h, i) => ({ h, sc: cleanScore(h, i, cleanTitle) }))
+      .sort((a, b) => b.sc - a.sc)[0];
+    if (best) {
+      const h = best.h;
+      id = h.id || id;
+      cleanUrl = h.url || '';
+      cleanTitle = h.title || cleanTitle;
+      duration = Number(h.duration || 0);
     }
   }
   if (!cleanUrl) throw new Error('Lagu tidak ditemukan');
 
   const state = loadState();
+  const who = String(requestedBy || 'Guest').trim() || 'Guest';
+  if (!['guest', 'aku'].includes(who.toLowerCase())) {
+    const mine = state.queue.filter((x) => !isAuto(x) && String(x.requestedBy).toLowerCase() === who.toLowerCase()).length;
+    if (mine >= 4) throw new Error('Kamu sudah punya 4 lagu di antrean, tunggu giliran dulu ya');
+  }
   const key = normalizeKey({ id, url: cleanUrl });
   const dup = state.queue.find((x) => normalizeKey(x) === key);
   if (dup) {
@@ -412,6 +482,7 @@ async function addRequest({ title, url, requestedBy }) {
   };
   state.queue.push(item);
   saveState(state);
+  resolveAudioStreamUrl(cleanUrl).catch(() => {});
   prefetchInBackground();
   return item;
 }
@@ -421,7 +492,6 @@ function voteById(id) {
   const target = state.queue.find((x) => x.id === id);
   if (!target) return null;
   target.votes = Number(target.votes || 0) + 1;
-  state.queue.sort((a, b) => scoreTrack(b, state) - scoreTrack(a, state));
   saveState(state);
   return target;
 }
@@ -459,32 +529,26 @@ async function playManual(id) {
 }
 
 async function skipTrack() {
-  // Auto-DJ butuh search (lama): lakukan sebelum load state agar tidak menimpa perubahan lain
   let state = loadState();
-  let nextTrack = null;
+  // Request selalu boleh diputar (walau pernah diputar). Auto-DJ hanya yang belum pernah.
+  const pickFromQueue = (st) =>
+    orderedQueue(st).find((t) => !isAuto(t) || !wasAlreadyPlayed(st, t)) || null;
 
-  const freshPick = pickBestCandidate(state.queue, state, false);
-  if (!freshPick.track && state.autoDJ) {
+  let nextTrack = pickFromQueue(state);
+
+  if (!nextTrack && state.autoDJ) {
     let found = await discoverTracks(state);
-    if (!found.length) found = await discoverTracks(state, true); // semua sudah pernah diputar: ulang
+    if (!found.length) found = await discoverTracks(state, true); // semua sudah pernah: ulang
     if (found[0]) nextTrack = { ...found[0], requestedBy: 'Auto-DJ', votes: 0 };
     state = loadState(); // reload setelah await
+    const late = pickFromQueue(state); // ada request masuk selama mencari? dahulukan
+    if (late) nextTrack = late;
   }
 
   if (state.nowPlaying) markPlayed(state, state.nowPlaying);
 
-  if (!nextTrack) {
-    const pick = pickBestCandidate(state.queue, state, false);
-    if (pick.track) [nextTrack] = state.queue.splice(pick.index, 1);
-  } else {
-    state.queue = state.queue.filter((x) => normalizeKey(x) !== normalizeKey(nextTrack));
-  }
-
-  // Terakhir: antrean lama yang semuanya sudah pernah diputar
-  if (!nextTrack && state.queue.length) {
-    const any = pickBestCandidate(state.queue, state, true);
-    if (any.track) [nextTrack] = state.queue.splice(any.index, 1);
-  }
+  // Auto-DJ mati & hanya sisa Auto-DJ lama
+  if (!nextTrack && state.queue.length) nextTrack = orderedQueue(state)[0];
 
   if (!nextTrack) {
     state.nowPlaying = null;
@@ -492,6 +556,7 @@ async function skipTrack() {
     prefetchInBackground();
     return null;
   }
+  state.queue = state.queue.filter((x) => x.id !== nextTrack.id);
   return startTrack(state, nextTrack);
 }
 
@@ -511,7 +576,7 @@ function clearHistory() {
 
 function getSummary() {
   const state = loadState();
-  const sortedQueue = state.queue.slice().sort((a, b) => scoreTrack(b, state) - scoreTrack(a, state));
+  const sortedQueue = orderedQueue(state).map((t) => ({ ...t, auto: isAuto(t) }));
   return {
     nowPlaying: state.nowPlaying || null,
     queue: sortedQueue,
@@ -533,6 +598,7 @@ module.exports = {
   getSummary,
   resolveAudioStreamUrl,
   invalidateStream,
+  getSkipSegments,
   searchTracks,
   prefetchInBackground,
   loadState,

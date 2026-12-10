@@ -1,316 +1,267 @@
 <!doctype html>
 <html lang="id">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>Oentoe Jukebox</title>
-  <style>
-    :root {
-      --bg: #0e1117;
-      --panel: #161b26;
-      --panel2: #1e2534;
-      --ink: #f1f5f9;
-      --muted: #94a3b8;
-      --accent: #38bdf8;
-      --ok: #22c55e;
-      --warn: #ef4444;
-      --line: #283247;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      font-family: system-ui, -apple-system, sans-serif;
-      background: var(--bg);
-      color: var(--ink);
-      padding: 16px;
-    }
-    .app { max-width: 820px; margin: 0 auto; display: grid; gap: 14px; }
-    .card {
-      background: var(--panel);
-      border: 1px solid var(--line);
-      border-radius: 14px;
-      padding: 16px;
-    }
-    .top { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: center; }
-    h1 { margin: 0; font-size: 20px; }
-    .pill {
-      font-size: 12px;
-      padding: 4px 10px;
-      border-radius: 999px;
-      background: var(--panel2);
-      color: var(--accent);
-      border: 1px solid var(--line);
-    }
-    .title { margin-top: 12px; font-size: 18px; font-weight: 700; }
-    .sub { color: var(--muted); font-size: 13px; margin-top: 4px; }
-    audio { width: 100%; margin-top: 12px; }
-    .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; align-items: center; }
-    input, button {
-      border-radius: 9px;
-      border: 1px solid var(--line);
-      padding: 9px 12px;
-      font-size: 14px;
-    }
-    input { background: #0d1016; color: var(--ink); flex: 1; min-width: 150px; }
-    button { background: var(--panel2); color: var(--ink); cursor: pointer; font-weight: 600; }
-    button.primary { background: var(--accent); color: #051018; border: none; }
-    button.ok { background: var(--ok); color: #051309; border: none; }
-    button.danger { background: var(--warn); color: #fff; border: none; }
-    ul { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 8px; }
-    li {
-      background: #10141d;
-      border: 1px solid var(--line);
-      border-radius: 10px;
-      padding: 10px 12px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-    }
-    .btns { display: flex; gap: 6px; flex-wrap: wrap; }
-    .hint { font-size: 12px; color: var(--muted); margin-top: 8px; }
-  </style>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Oentoe Jukebox</title>
+<style>
+:root{--bg:#0b0e14;--card:#151a25;--card2:#1c2333;--ink:#f1f5f9;--mut:#8b9ab3;--ac:#38bdf8;--ac2:#a78bfa;--ok:#22c55e;--bad:#ef4444;--line:#262f44}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--ink);padding:14px 14px 90px}
+.app{max-width:720px;margin:0 auto;display:grid;gap:14px}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;transition:transform .12s,filter .15s}
+button:active{transform:scale(.93)}
+.top{display:flex;justify-content:space-between;align-items:center}
+h1{margin:0;font-size:20px;background:linear-gradient(90deg,var(--ac),var(--ac2));-webkit-background-clip:text;background-clip:text;color:transparent}
+.pill{font-size:12px;padding:5px 10px;border-radius:99px;background:var(--card);border:1px solid var(--line);color:var(--mut);display:flex;gap:6px;align-items:center}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mut)}
+.pill.on .dot{background:var(--ok);animation:pulse 1.6s infinite}
+@keyframes pulse{0%{box-shadow:0 0 0 0 #22c55e88}100%{box-shadow:0 0 0 8px #22c55e00}}
+.np{position:relative;overflow:hidden;border-radius:20px;background:var(--card);border:1px solid var(--line);padding:18px}
+.np .bg{position:absolute;inset:-30px;background-size:cover;background-position:center;filter:blur(40px) brightness(.45);opacity:.9;transition:background-image .6s}
+.np>*:not(.bg){position:relative}
+.cover{width:100%;aspect-ratio:16/9;border-radius:14px;background:linear-gradient(135deg,#1e3a5f,#4c1d95);display:grid;place-items:center;font-size:54px;overflow:hidden;box-shadow:0 12px 30px #0008}
+.cover img{width:100%;height:100%;object-fit:cover;display:block}
+.cover.play img{animation:breathe 6s ease-in-out infinite}
+@keyframes breathe{50%{transform:scale(1.06)}}
+.badge{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.5px;padding:3px 8px;border-radius:99px;margin-top:14px}
+.b-req{background:#22c55e22;color:#4ade80}.b-auto{background:#a78bfa22;color:#c4b5fd}
+.title{font-size:19px;font-weight:700;margin:8px 0 2px;line-height:1.3}
+.sub{color:#b8c3d6;font-size:13px}
+.eq{display:inline-flex;gap:2px;align-items:flex-end;height:14px;margin-right:6px;vertical-align:middle}
+.eq i{width:3px;background:var(--ac);border-radius:2px;height:4px}
+.play .eq i,.eq.go i{animation:eq .9s ease-in-out infinite}
+.eq i:nth-child(2){animation-delay:.2s!important}.eq i:nth-child(3){animation-delay:.4s!important}
+@keyframes eq{50%{height:14px}}
+.bar{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:12px;color:#c5cfdf}
+input[type=range]{flex:1;accent-color:var(--ac);height:4px}
+.ctl{display:flex;justify-content:center;align-items:center;gap:14px;margin-top:12px}
+.rb{width:46px;height:46px;border-radius:50%;background:#ffffff18;font-size:18px;display:grid;place-items:center}
+.rb.big{width:62px;height:62px;font-size:24px;background:linear-gradient(135deg,var(--ac),var(--ac2));color:#06101c}
+.host{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:14px}
+.chip{padding:8px 12px;border-radius:99px;background:#ffffff14;font-size:13px;font-weight:600}
+.chip.on{background:#22c55e33;color:#4ade80}
+#pin{width:110px;padding:8px 12px;border-radius:99px;border:1px solid #ffffff22;background:#0006;font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:14px}
+.req{display:flex;gap:8px;flex-wrap:wrap}
+.req input{flex:1;min-width:140px;padding:12px 14px;border-radius:12px;border:1px solid var(--line);background:#0d1119;font-size:15px}
+.req input:focus{outline:2px solid var(--ac);border-color:transparent}
+#by{max-width:140px;flex:0 1 140px}
+.go{padding:12px 18px;border-radius:12px;background:var(--ok);color:#04130a;font-weight:700}
+.go[disabled]{opacity:.6}
+.sec{display:flex;justify-content:space-between;align-items:center;margin:16px 4px 8px;font-size:13px;font-weight:700;color:var(--mut);letter-spacing:.4px}
+.sec small{font-weight:500}
+ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+li{display:flex;gap:10px;align-items:center;background:var(--card2);border:1px solid var(--line);border-radius:14px;padding:8px}
+li.new{animation:pop .45s cubic-bezier(.2,1.4,.4,1)}
+li.next{border-color:var(--ac);box-shadow:0 0 0 1px #38bdf855}
+li.auto{opacity:.82}
+@keyframes pop{from{transform:translateY(14px) scale(.96);opacity:0}}
+.th{width:64px;height:48px;border-radius:9px;background:#2a3550;flex:none;overflow:hidden;display:grid;place-items:center}
+.th img{width:100%;height:100%;object-fit:cover}
+.inf{flex:1;min-width:0}
+.t{font-size:14px;font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.m{font-size:12px;color:var(--mut);margin-top:2px}
+.nx{color:var(--ac);font-weight:700}
+.acts{display:flex;gap:4px}
+.ib{min-width:38px;height:38px;border-radius:10px;background:#ffffff12;font-size:14px;padding:0 8px}
+.ib.v{color:#fbbf24}.ib.d{color:#f87171}
+.empty{text-align:center;color:var(--mut);padding:22px 10px;font-size:14px}
+#toasts{position:fixed;left:0;right:0;bottom:18px;display:grid;gap:8px;justify-items:center;pointer-events:none;z-index:9}
+.toast{background:#1f2937;border:1px solid var(--line);padding:10px 16px;border-radius:99px;font-size:14px;box-shadow:0 8px 24px #0009;animation:pop .3s}
+#unlock{position:fixed;inset:0;background:#000b;display:none;place-items:center;z-index:10}
+#unlock.show{display:grid}
+#unlock button{padding:18px 26px;border-radius:99px;font-size:18px;font-weight:700;background:linear-gradient(135deg,var(--ac),var(--ac2));color:#06101c}
+</style>
 </head>
 <body>
-  <div class="app">
-    <div class="card">
-      <div class="top">
-        <h1>Oentoe Jukebox</h1>
-        <span id="conn-pill" class="pill">Realtime: ...</span>
-      </div>
-      <div id="np-title" class="title">Menyiapkan lagu...</div>
-      <div id="np-sub" class="sub">Anti-repeat aktif • WA: !req, !list, !skip, !np, !vote, !play, !autodj</div>
-      <audio id="player" controls preload="auto"></audio>
-      <div class="controls">
-        <button id="btn-skip" class="primary">Next / Skip</button>
-        <button id="btn-autodj">Auto-DJ: ...</button>
-        <button id="btn-clear-hist">Reset Riwayat</button>
-        <input id="pin-input" type="password" value="oentoe123" placeholder="Host PIN" style="max-width:150px;" />
-      </div>
-    </div>
+<div class="app">
+  <div class="top"><h1>🎵 Oentoe Jukebox</h1><span id="conn" class="pill"><span class="dot"></span><span id="connt">Menghubungkan</span></span></div>
 
-    <div class="card">
-      <strong>Request Lagu Baru</strong>
-      <form id="req-form" class="controls">
-        <input id="req-query" type="text" placeholder="Ketik judul lagu atau link YouTube..." required />
-        <input id="req-by" type="text" placeholder="Nama (opsional)" style="max-width:150px;" />
-        <button type="submit" class="ok">Tambah</button>
-      </form>
-      <ul id="queue-list"></ul>
-      <div id="stats-hint" class="hint"></div>
+  <div class="np" id="np">
+    <div class="bg" id="bg"></div>
+    <div class="cover" id="cover">🎧</div>
+    <span id="badge" class="badge b-auto" hidden></span>
+    <div class="title" id="title">Menyiapkan lagu…</div>
+    <div class="sub"><span class="eq" id="eq"><i></i><i></i><i></i></span><span id="sub">Auto-DJ akan mulai sebentar lagi</span></div>
+    <div class="bar"><span id="cur">0:00</span><input type="range" id="seek" min="0" max="1000" value="0" /><span id="dur">0:00</span></div>
+    <div class="ctl">
+      <button class="rb" id="vol" title="Volume">🔊</button>
+      <button class="rb big" id="pp">▶</button>
+      <button class="rb" id="skip" title="Lagu berikutnya">⏭</button>
+    </div>
+    <div class="host">
+      <button class="chip" id="adj">Auto-DJ: …</button>
+      <button class="chip" id="rst">Reset riwayat</button>
+      <button class="chip on" id="nrm">🔊 Suara rata</button>
+      <button class="chip on" id="skp">🗣 Lewati omongan</button>
+      <input id="pin" type="password" value="oentoe123" placeholder="PIN host" />
     </div>
   </div>
 
-  <script>
-    const player = document.getElementById('player');
-    const connPill = document.getElementById('conn-pill');
-    const npTitle = document.getElementById('np-title');
-    const npSub = document.getElementById('np-sub');
-    const queueList = document.getElementById('queue-list');
-    const statsHint = document.getElementById('stats-hint');
-    const btnSkip = document.getElementById('btn-skip');
-    const btnAutoDJ = document.getElementById('btn-autodj');
-    const btnClearHist = document.getElementById('btn-clear-hist');
-    const pinInput = document.getElementById('pin-input');
+  <div class="card">
+    <form class="req" id="form">
+      <input id="q" placeholder="Judul, artis, atau penggalan lirik…" autocomplete="off" required />
+      <input id="by" placeholder="Nama (opsional)" />
+      <button class="go" id="add" type="submit">Tambah</button>
+    </form>
+    <div id="lists"></div>
+  </div>
+</div>
+<div id="toasts"></div>
+<div id="unlock"><button id="unlockBtn">▶ Ketuk untuk mulai musik</button></div>
+<audio id="a" preload="auto"></audio>
 
-    let currentKey = '';
-    let skipping = false;
+<script>
+const $=id=>document.getElementById(id);
+const a=$('a');
+let curKey='',skipping=false,seeking=false,seen=new Set(),first=true,lastSum=null,vol=1;
+const pin=()=>($('pin').value||'oentoe123').trim();
+const esc=s=>String(s||'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+const fmt=t=>{t=Math.max(0,Math.floor(t||0));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
+const ytId=t=>{const m=String((t&&t.url)||'').match(/(?:v=|youtu\.be\/)([\w-]{11})/);return m?m[1]:''};
+const thumb=(t,q='mqdefault')=>ytId(t)?`https://i.ytimg.com/vi/${ytId(t)}/${q}.jpg`:'';
+const imgTag=(t,q)=>thumb(t,q)?`<img loading="lazy" src="${thumb(t,q)}" onerror="this.remove()">`:'🎵';
 
-    function pin() {
-      return (pinInput.value || 'oentoe123').trim();
+function toast(msg){const d=document.createElement('div');d.className='toast';d.textContent=msg;$('toasts').appendChild(d);setTimeout(()=>d.remove(),2600);if(navigator.vibrate)navigator.vibrate(12)}
+
+async function api(path,body,method='POST'){
+  const r=await fetch(path,{method,headers:{'Content-Type':'application/json','x-host-pin':pin()},body:method==='DELETE'?undefined:JSON.stringify({...body,pin:pin()})});
+  let j={};try{j=await r.json()}catch{}
+  return {ok:r.ok,status:r.status,j};
+}
+const denied=r=>{if(r.status===401){toast('🔒 PIN host salah');return true}return false};
+
+async function nextSong(fromId){
+  if(skipping)return;skipping=true;$('skip').style.opacity=.5;
+  try{const r=await api('/api/skip',{from:fromId||undefined});if(!denied(r))await refresh()}
+  finally{skipping=false;$('skip').style.opacity=1}
+}
+const curId=()=>curKey.split('|')[0];
+a.addEventListener('ended',()=>{const id=curId();setTimeout(()=>nextSong(id),700)});
+a.addEventListener('error',()=>{if(a.getAttribute('src')){const id=curId();toast('Stream gagal, lanjut lagu berikutnya');setTimeout(()=>nextSong(id),1200)}});
+a.addEventListener('play',()=>setPlaying(true));
+a.addEventListener('pause',()=>setPlaying(false));
+a.addEventListener('timeupdate',()=>{
+  const d=a.duration&&isFinite(a.duration)?a.duration:(lastSum&&lastSum.nowPlaying&&lastSum.nowPlaying.duration)||0;
+  $('cur').textContent=fmt(a.currentTime);$('dur').textContent=fmt(d);
+  if(!seeking&&d)$('seek').value=Math.round(a.currentTime/d*1000);
+});
+function setPlaying(p){$('pp').textContent=p?'⏸':'▶';$('cover').classList.toggle('play',p);$('eq').classList.toggle('go',p)}
+// Penyama volume: kompresor + penguat + limiter. Lagu pelan jadi terdengar, lagu keras tidak meledak.
+let ctx=null,comp=null,gain=null,lim=null,norm=localStorage.getItem('norm')!=='0',skipTalk=localStorage.getItem('skp')!=='0',segs=[];
+function applyNorm(){
+  if(!ctx)return;
+  if(norm){comp.threshold.value=-34;comp.knee.value=24;comp.ratio.value=5;comp.attack.value=.01;comp.release.value=.3;gain.gain.value=2.2}
+  else{comp.threshold.value=0;comp.ratio.value=1;gain.gain.value=1}
+}
+function ensureAudio(){
+  if(!ctx){
+    const AC=window.AudioContext||window.webkitAudioContext;
+    if(AC)try{
+      ctx=new AC();const src=ctx.createMediaElementSource(a);
+      comp=ctx.createDynamicsCompressor();gain=ctx.createGain();lim=ctx.createDynamicsCompressor();
+      lim.threshold.value=-2;lim.knee.value=0;lim.ratio.value=20;lim.attack.value=.002;lim.release.value=.1;
+      src.connect(comp);comp.connect(gain);gain.connect(lim);lim.connect(ctx.destination);applyNorm();
+    }catch(e){ctx=null}
+  }
+  if(ctx&&ctx.state==='suspended')ctx.resume().catch(()=>{});
+}
+document.addEventListener('pointerdown',ensureAudio);
+function tryPlay(){
+  ensureAudio();
+  a.play().then(()=>{if(ctx&&ctx.state!=='running')$('unlock').classList.add('show');else $('unlock').classList.remove('show')})
+   .catch(()=>{if(a.getAttribute('src'))$('unlock').classList.add('show')});
+}
+async function loadSegs(np){
+  segs=[];const id=ytId(np),k=curKey;if(!id)return;
+  try{const r=await fetch('/api/segments?v='+id);const j=await r.json();if(k===curKey)segs=j.segments||[]}catch{}
+}
+a.addEventListener('timeupdate',()=>{
+  if(!skipTalk||!segs.length)return;const t=a.currentTime;
+  for(const s of segs){if(t>=s[0]&&t<s[1]-1){a.currentTime=s[1];toast('⏭ Melewati bagian omongan');break}}
+});
+function chip(id,get,set,key,onT,offT){
+  const b=$(id);b.classList.toggle('on',get());
+  b.onclick=()=>{set(!get());b.classList.toggle('on',get());localStorage.setItem(key,get()?'1':'0');toast(get()?onT:offT)};
+}
+$('unlockBtn').onclick=()=>{ensureAudio();a.play().catch(()=>{});$('unlock').classList.remove('show')};
+chip('nrm',()=>norm,v=>{norm=v;applyNorm()},'norm','🔊 Suara disamakan','Suara asli');
+chip('skp',()=>skipTalk,v=>{skipTalk=v},'skp','🗣 Omongan dilewati','Omongan tidak dilewati');
+$('pp').onclick=()=>{ensureAudio();a.paused?a.play().catch(()=>{}):a.pause()};
+$('skip').onclick=()=>nextSong();
+$('vol').onclick=()=>{vol=vol>0?0:1;a.volume=vol;$('vol').textContent=vol?'🔊':'🔇'};
+$('seek').addEventListener('input',()=>{seeking=true});
+$('seek').addEventListener('change',()=>{const d=a.duration;if(d&&isFinite(d))a.currentTime=$('seek').value/1000*d;seeking=false});
+
+function item(t,i,isNext){
+  const li=document.createElement('li');
+  li.className=(t.auto?'auto ':'')+(isNext?'next ':'')+(!seen.has(t.id)&&!first?'new':'');
+  li.innerHTML=`<div class="th">${imgTag(t)}</div><div class="inf"><div class="t">${esc(t.title)}</div>
+  <div class="m">${isNext?'<span class="nx">Selanjutnya</span> · ':''}${t.auto?'Auto-DJ':'👤 '+esc(t.requestedBy||'Guest')} · 👍 ${t.votes||0}</div></div>
+  <div class="acts"><button class="ib" data-a="play" title="Putar sekarang">▶</button><button class="ib v" data-a="vote" title="Vote">👍</button><button class="ib d" data-a="del" title="Hapus">✕</button></div>`;
+  li.dataset.id=t.id;return li;
+}
+function render(sum){
+  if(!sum)return;lastSum=sum;
+  $('adj').textContent='Auto-DJ: '+(sum.autoDJ?'ON':'OFF');$('adj').classList.toggle('on',!!sum.autoDJ);
+  const np=sum.nowPlaying;
+  if(np){
+    $('title').textContent=np.title||'Tanpa judul';
+    const auto=np.requestedBy==='Auto-DJ';
+    const b=$('badge');b.hidden=false;b.className='badge '+(auto?'b-auto':'b-req');b.textContent=auto?'🤖 AUTO-DJ':'🎤 REQUEST';
+    $('sub').textContent=auto?'Lagu cadangan, request selalu didahulukan':'Diminta oleh '+(np.requestedBy||'Guest');
+    $('cover').innerHTML=imgTag(np,'hqdefault');
+    const th=thumb(np,'hqdefault');$('bg').style.backgroundImage=th?`url(${th})`:'none';
+    document.title='▶ '+np.title;
+    const key=String(np.id||np.url||np.title)+'|'+String(np.startedAt||'');
+    if(key!==curKey){
+      curKey=key;a.src='/api/audio?t='+encodeURIComponent(key);a.load();tryPlay();loadSegs(np);
+      if('mediaSession' in navigator){navigator.mediaSession.metadata=new MediaMetadata({title:np.title||'',artist:auto?'Auto-DJ':(np.requestedBy||'Request'),artwork:th?[{src:th,sizes:'480x360',type:'image/jpeg'}]:[]});
+        navigator.mediaSession.setActionHandler('nexttrack',()=>nextSong());navigator.mediaSession.setActionHandler('play',()=>a.play());navigator.mediaSession.setActionHandler('pause',()=>a.pause())}
     }
-
-    function esc(s) {
-      return String(s || '').replace(/[&<>"']/g, (m) => ({
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-      }[m]));
-    }
-
-    // fromId = id lagu yang barusan selesai/error. Kalau server sudah pindah lagu, skip diabaikan.
-    // Tombol Next manual tidak mengirim fromId (selalu skip).
-    async function nextSong(fromId) {
-      if (skipping) return;
-      skipping = true;
-      btnSkip.disabled = true;
-      try {
-        await fetch('/api/skip', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-host-pin': pin() },
-          body: JSON.stringify({ pin: pin(), from: fromId || undefined }),
-        });
-        await refresh();
-      } finally {
-        skipping = false;
-        btnSkip.disabled = false;
-      }
-    }
-
-    function currentId() {
-      return currentKey.split('|')[0];
-    }
-
-    player.addEventListener('ended', () => {
-      const id = currentId();
-      setTimeout(() => nextSong(id), 900);
-    });
-
-    player.addEventListener('error', () => {
-      if (player.getAttribute('src')) {
-        const id = currentId();
-        setTimeout(() => nextSong(id), 1200);
-      }
-    });
-
-    function render(sum) {
-      if (!sum) return;
-      btnAutoDJ.textContent = 'Auto-DJ: ' + (sum.autoDJ ? 'ON' : 'OFF');
-      statsHint.textContent = `Antrean: ${sum.queueCount || 0} • Sudah diputar (anti-repeat): ${sum.playedCount || 0}`;
-
-      const np = sum.nowPlaying;
-      if (np) {
-        npTitle.textContent = np.title || 'Tanpa Judul';
-        npSub.textContent =
-          (np.requestedBy ? 'Oleh: ' + np.requestedBy + ' • ' : '') +
-          (np.streamUrl ? 'Stream aktif (/api/audio)' : 'Menyiapkan stream audio...');
-
-        const key = String(np.id || np.url || np.title || '') + '|' + String(np.startedAt || '');
-        if (key !== currentKey) {
-          currentKey = key;
-          player.src = '/api/audio?t=' + encodeURIComponent(key);
-          player.load();
-          player.play().catch(() => {});
-        }
-      } else {
-        currentKey = '';
-        npTitle.textContent = 'Belum ada lagu diputar';
-        npSub.textContent = 'Klik Next / Skip atau kirim !req di WhatsApp';
-        player.removeAttribute('src');
-      }
-
-      const items = Array.isArray(sum.queue) ? sum.queue : [];
-      queueList.innerHTML = '';
-      if (!items.length) {
-        const li = document.createElement('li');
-        li.innerHTML = '<span class="sub">Antrean kosong</span>';
-        queueList.appendChild(li);
-        return;
-      }
-
-      items.forEach((item, idx) => {
-        const li = document.createElement('li');
-        const info = document.createElement('div');
-        info.innerHTML = `<strong>${idx + 1}. ${esc(item.title)}</strong><div class="sub">Vote: ${item.votes || 1} • Oleh: ${esc(item.requestedBy || 'Guest')}</div>`;
-
-        const btns = document.createElement('div');
-        btns.className = 'btns';
-
-        const playBtn = document.createElement('button');
-        playBtn.className = 'ok';
-        playBtn.textContent = 'Setel';
-        playBtn.onclick = async () => {
-          await fetch('/api/play-manual', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-host-pin': pin() },
-            body: JSON.stringify({ id: item.id, pin: pin() }),
-          });
-          await refresh();
-        };
-
-        const voteBtn = document.createElement('button');
-        voteBtn.textContent = '+Vote';
-        voteBtn.onclick = async () => {
-          await fetch('/api/vote', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: item.id }),
-          });
-          await refresh();
-        };
-
-        const delBtn = document.createElement('button');
-        delBtn.className = 'danger';
-        delBtn.textContent = 'Hapus';
-        delBtn.onclick = async () => {
-          await fetch('/api/queue/' + encodeURIComponent(item.id), {
-            method: 'DELETE',
-            headers: { 'x-host-pin': pin() },
-          });
-          await refresh();
-        };
-
-        btns.appendChild(playBtn);
-        btns.appendChild(voteBtn);
-        btns.appendChild(delBtn);
-        li.appendChild(info);
-        li.appendChild(btns);
-        queueList.appendChild(li);
-      });
-    }
-
-    async function refresh() {
-      try {
-        const r = await fetch('/api/status');
-        if (r.ok) render(await r.json());
-      } catch {}
-    }
-
-    // Klik tombol Next = skip paksa (tanpa fromId)
-    btnSkip.onclick = () => nextSong();
-
-    btnAutoDJ.onclick = async () => {
-      await fetch('/api/autodj', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-host-pin': pin() },
-        body: JSON.stringify({ pin: pin() }),
-      });
-      await refresh();
-    };
-
-    btnClearHist.onclick = async () => {
-      await fetch('/api/clear-history', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-host-pin': pin() },
-        body: JSON.stringify({ pin: pin() }),
-      });
-      await refresh();
-    };
-
-    document.getElementById('req-form').onsubmit = async (e) => {
-      e.preventDefault();
-      const title = document.getElementById('req-query').value.trim();
-      const requestedBy = document.getElementById('req-by').value.trim();
-      if (!title) return;
-      const btn = e.target.querySelector('button[type=submit]');
-      btn.disabled = true;
-      btn.textContent = 'Mencari...';
-      try {
-        const r = await fetch('/api/request', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ title, requestedBy }),
-        });
-        if (!r.ok) {
-          const err = await r.json().catch(() => ({}));
-          alert(err.error || 'Gagal menambah lagu');
-        } else {
-          e.target.reset();
-        }
-      } finally {
-        btn.disabled = false;
-        btn.textContent = 'Tambah';
-      }
-      await refresh();
-    };
-
-    const es = new EventSource('/api/stream');
-    es.onopen = () => { connPill.textContent = 'Realtime: Terhubung'; };
-    es.onmessage = (ev) => {
-      try { render(JSON.parse(ev.data)); } catch {}
-    };
-    es.onerror = () => { connPill.textContent = 'Realtime: Reconnect...'; };
-
-    refresh();
-  </script>
+  }else{
+    curKey='';a.removeAttribute('src');$('badge').hidden=true;$('title').textContent='Belum ada lagu';
+    $('sub').textContent='Tekan ⏭ atau kirim !req di WhatsApp';$('cover').textContent='🎧';document.title='Oentoe Jukebox';setPlaying(false);
+  }
+  const q=sum.queue||[],reqs=q.filter(t=>!t.auto),autos=q.filter(t=>t.auto);
+  const L=$('lists');L.innerHTML='';
+  const sec=(name,n,hint)=>{const d=document.createElement('div');d.className='sec';d.innerHTML=`<span>${name} (${n})</span><small>${hint}</small>`;L.appendChild(d)};
+  sec('🎤 Request',reqs.length,'selalu duluan');
+  const u1=document.createElement('ul');
+  if(!reqs.length)u1.innerHTML='<li class="empty" style="display:block">Belum ada request. Ketik di atas atau kirim <b>!req</b> lewat WhatsApp 👆</li>';
+  reqs.forEach((t,i)=>u1.appendChild(item(t,i,i===0)));L.appendChild(u1);
+  if(autos.length){sec('🤖 Auto-DJ',autos.length,'cadangan');const u2=document.createElement('ul');autos.forEach((t,i)=>u2.appendChild(item(t,i,!reqs.length&&i===0)));L.appendChild(u2)}
+  seen=new Set(q.map(t=>t.id));first=false;
+}
+$('lists').addEventListener('click',async e=>{
+  const b=e.target.closest('button[data-a]');if(!b)return;
+  const id=b.closest('li').dataset.id,act=b.dataset.a;
+  if(act==='vote'){const r=await api('/api/vote',{id});toast(r.ok?'👍 Vote ditambah':'Gagal vote')}
+  else if(act==='play'){const r=await api('/api/play-manual',{id});if(!denied(r))toast('▶ Diputar sekarang')}
+  else if(act==='del'){const r=await api('/api/queue/'+encodeURIComponent(id),{},'DELETE');if(!denied(r))toast('🗑 Dihapus')}
+  refresh();
+});
+$('adj').onclick=async()=>{const r=await api('/api/autodj',{});if(!denied(r))toast(r.j.autoDJ?'Auto-DJ nyala':'Auto-DJ mati');refresh()};
+$('rst').onclick=async()=>{const r=await api('/api/clear-history',{});if(!denied(r))toast('Riwayat direset');refresh()};
+$('form').onsubmit=async e=>{
+  e.preventDefault();const title=$('q').value.trim();if(!title)return;
+  const btn=$('add');btn.disabled=true;btn.textContent='Mencari…';
+  try{
+    const r=await api('/api/request',{title,requestedBy:$('by').value.trim()});
+    if(r.ok){toast('✅ '+(r.j.title||'Lagu')+' masuk antrean');$('q').value='';if(a.paused&&a.getAttribute('src'))tryPlay()}
+    else toast('😕 '+(r.j.error||'Lagu tidak ditemukan'));
+  }catch{toast('Gagal terhubung ke server')}
+  finally{btn.disabled=false;btn.textContent='Tambah'}
+  refresh();
+};
+async function refresh(){try{const r=await fetch('/api/status');if(r.ok)render(await r.json())}catch{}}
+const es=new EventSource('/api/stream');
+es.onopen=()=>{$('conn').classList.add('on');$('connt').textContent='Terhubung'};
+es.onmessage=ev=>{try{render(JSON.parse(ev.data))}catch{}};
+es.onerror=()=>{$('conn').classList.remove('on');$('connt').textContent='Menyambung ulang…'};
+refresh();
+</script>
 </body>
 </html>

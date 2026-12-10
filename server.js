@@ -1,3 +1,11 @@
+// Error dari library WA (mis. 500 saat retry pesan) tidak boleh mematikan server
+process.on('unhandledRejection', (err) => {
+  console.error('[unhandledRejection]', err && err.message ? err.message : err);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[uncaughtException]', err && err.message ? err.message : err);
+});
+
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -13,6 +21,7 @@ const {
   getSummary,
   resolveAudioStreamUrl,
   invalidateStream,
+  getSkipSegments,
   searchTracks,
   prefetchInBackground,
 } = require('./jukebox');
@@ -207,6 +216,12 @@ const server = http.createServer(async (req, res) => {
           res.destroy();
         }
       }
+      return;
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/segments') {
+      const v = new URL(req.url, 'http://x').searchParams.get('v') || '';
+      send(res, 200, { segments: await getSkipSegments(v) });
       return;
     }
 
