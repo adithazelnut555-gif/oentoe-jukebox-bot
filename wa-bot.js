@@ -7,7 +7,7 @@ const {
 const pino = require('pino');
 const qrcode = require('qrcode-terminal');
 const path = require('path');
-const { addRequest, voteById, playManual, skipTrack, toggleAutoDJ, getSummary } = require('./jukebox');
+const { addRequest, voteById, playManual, skipTrack, toggleAutoDJ, removeFromQueue, getSummary } = require('./jukebox');
 
 // Nomor yang mau ditautkan (format 628xxxx). Kalau diisi, pakai kode pairing, bukan QR.
 const PAIR_NUMBER = String(process.env.WA_NUMBER || '').replace(/\D/g, '');
@@ -28,7 +28,7 @@ const WA_ADMIN = String(process.env.WA_ADMIN || '')
   .map((x) => x.replace(/\D/g, ''))
   .filter(Boolean);
 // Perintah yang mengontrol pemutar: hanya host
-const HOST_ONLY = new Set(['skip', 'next', 'play', 'autodj']);
+const HOST_ONLY = new Set(['skip', 'next', 'play', 'autodj', 'del', 'clear']);
 
 function isHost(msg) {
   if (msg.key.fromMe) return true;
@@ -208,6 +208,25 @@ async function startWaBot(onStateChange, skipFn) {
           const active = toggleAutoDJ();
           changed();
           await reply(`Auto-DJ: *${active ? 'ON' : 'OFF'}*`);
+        } else if (cmd === 'del') {
+          const num = Number(rest[0]) - 1;
+          const q = getSummary().queue || [];
+          const item = num >= 0 ? q[num] : null;
+          if (!item) {
+            await reply('Nomor antrean tidak ditemukan. Cek *!list*.');
+            continue;
+          }
+          const removed = removeFromQueue(item.id);
+          changed();
+          await reply(removed ? `Dihapus dari antrean: *${item.title}*` : 'Gagal menghapus item.');
+        } else if (cmd === 'clear') {
+          const q = getSummary().queue || [];
+          let count = 0;
+          for (const item of q) {
+            if (removeFromQueue(item.id)) count += 1;
+          }
+          changed();
+          await reply(count > 0 ? `Antrean dibersihkan (${count} lagu dihapus).` : 'Antrean sudah kosong.');
         }
       } catch (err) {
         await reply(`Error: ${err.message}`).catch(() => {});
